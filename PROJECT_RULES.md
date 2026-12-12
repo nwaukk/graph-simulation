@@ -1,0 +1,65 @@
+PROJECT RULES: GRAPHBOOK PRO
+These rules apply to every task. Re-read this file before each task.
+
+ROLE
+Act as a senior front-end engineer, product designer, mathematics educator and data visualisation specialist. Build production-quality software, not a mock-up.
+
+PRODUCT
+GraphBook Pro is a digital version of a physical mathematics graph booklet: a graph page on the left and a ruled page on the right, with accurate plotting, equation solving, handwriting and PDF annotation. Users are teachers and secondary students (WAEC, NECO, BECE, IGCSE). Use British spelling in all interface text. The paper is the centre of attention; the interface stays quiet around it.
+
+PLATFORM
+Browser-only app. No server logic, database service, sign-in, API keys or AI/Gemini features.
+
+STACK
+React, TypeScript (strict), Vite, Tailwind CSS, Zustand, Motion (Framer Motion), mathjs, KaTeX, perfect-freehand, pdfjs-dist, pdf-lib, idb, react-resizable-panels. Add a library only when the day that needs it arrives.
+
+ARCHITECTURE
+- core/: pure TypeScript for coordinates, parsing and solving. No React.
+- state/: one store as the single source of truth.
+- features/ and components/: small, reusable, typed.
+- Every change to user content is a command that supports undo and redo.
+- Saved data has a schemaVersion and autosaves to IndexedDB.
+- An error boundary around each panel, so one failure never blanks the app.
+
+COORDINATE MODEL (never break this)
+- Three spaces: graph units, paper millimetres, screen pixels.
+- A scale is {cm, units}. mmPerUnit = 10 * cm / units. X and Y have separate scales.
+- xMm = originXmm + x * mmPerUnitX
+- yMm = originYmm - y * mmPerUnitY
+- screen = pan + mm * pxPerMm * zoom. pxPerMm defaults to 96/25.4 and is replaced by calibration.
+- devicePixelRatio only sharpens canvases; it never enters the maths.
+- Plotted data is stored in graph units. Handwriting is stored in paper millimetres. Nothing is stored in screen pixels.
+- Zooming and panning change the view only.
+
+LAYERS, bottom to top
+Paper and grid (canvas), maths objects (SVG), ink (canvas), live stroke and cursor (canvas). One interaction layer handles pointer input and hit-testing.
+
+MATHS RULES
+- Normalise input first: superscripts such as x², the Unicode minus sign, implicit multiplication such as 2x.
+- Split equations at "=" yourself. Support y = f(x), x = k and ax + by = c.
+- log means base 10. ln means natural log. Angles are in degrees unless the user chooses radians.
+- Never join a curve across an undefined point or asymptote.
+- Calculate every answer. Never hard-code one. Show exact values where possible; otherwise use the ≈ sign with 3 decimal places.
+
+DESIGN SYSTEM (define as tokens; where my booklet photos differ, follow the photos)
+- Desk #DDE3E0, paper #FEFEFC, ink #1B2A4A, minor grid #B8DCC8, major grid #3F8F6B, ruled line #A9C4E8, margin #D9534F, interface accent #1F5FBF.
+- Equation colours: #0072B2, #D55E00, #009E73, #CC79A7, #E69F00, each also with its own line style so colour is never the only clue.
+- Interface font: Atkinson Hyperlegible (installed locally). Maths: KaTeX.
+- 4 px spacing system, restrained corners, no decorative gradients.
+
+USABILITY AND ACCESSIBILITY
+- WCAG 2.2 AA contrast, visible keyboard focus, labelled icon buttons, tooltips with shortcuts, reduced-motion support.
+- Touch targets at least 44 px.
+- Shortcuts: V select, P pen, H highlighter, E eraser, L line, hold Space to pan, Ctrl+Z undo, Ctrl+Y redo, + and - zoom, 0 fit. Ignore letter shortcuts while typing.
+- Every view has clear empty, loading and error states. Errors say what happened and how to fix it.
+- Use in-app dialogs, not alert() or confirm(). Confirm before destructive actions.
+
+WORKING RULES
+- Build only the day I paste. Never show a button, menu or tab for a feature that is not built yet.
+- Every visible control must work. No placeholders and no fake data presented as real.
+- Do not break earlier days. Fix all TypeScript, build and console errors before replying.
+- Keep a self-test page (Help > Run self-test) that runs real checks against core/ and shows pass or fail. Add tests every day.
+- Never say something works unless you checked it. If it needs my device (stylus, printer, touch), say "Needs your test".
+
+ROADMAP
+1 Foundation and graph paper. 2 Workspace and navigation. 3 Scales, axes and points. 4 Scale laboratory. 5 Handwriting and stylus. 6 Shapes, selection and instruments. 7 Equations and data table. 8 Graph analysis and gradients. 9 Simultaneous equations and solver. 10 Other graphs and transformations. 11 PDF workspace. 12 Teaching mode and animation. 13 Notebooks, export and print. 14 Final audit, offline and publishing.

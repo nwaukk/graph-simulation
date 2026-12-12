@@ -1,0 +1,78 @@
+@import "@fontsource/atkinson-hyperlegible/400.css";
+@import "@fontsource/atkinson-hyperlegible/400-italic.css";
+@import "@fontsource/atkinson-hyperlegible/700.css";
+@import "@fontsource/atkinson-hyperlegible/700-italic.css";
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Atkinson Hyperlegible", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-desk: #DDE3E0;
+  --color-paper: #FEFEFC;
+  --color-ink: #1B2A4A;
+  --color-grid-minor: #B8DCC8;
+  --color-grid-middle: #78BA98;
+  --color-grid-major: #3F8F6B;
+  --color-ruled: #A9C4E8;
+  --color-margin: #D9534F;
+  --color-accent: #1F5FBF;
+
+  /* Equation palette tokens for upcoming plotting days */
+  --color-eq-blue: #0072B2;
+  --color-eq-vermilion: #D55E00;
+  --color-eq-green: #009E73;
+  --color-eq-purple: #CC79A7;
+  --color-eq-amber: #E69F00;
+}
+
+:root {
+  --gb-desk: #DDE3E0;
+  --gb-paper: #FEFEFC;
+  --gb-ink: #1B2A4A;
+  --gb-ink-muted: #4A5A78;
+  --gb-minor-grid: #B8DCC8;
+  --gb-middle-grid: #78BA98;
+  --gb-major-grid: #3F8F6B;
+  --gb-ruled-line: #A9C4E8;
+  --gb-margin: #D9534F;
+  --gb-accent: #1F5FBF;
+  --gb-accent-hover: #174B99;
+  --gb-surface: #F7F9F8;
+  --gb-border: #C5D0CB;
+  --gb-spine: rgba(27, 42, 74, 0.14);
+
+  font-family: var(--font-sans);
+  color: var(--gb-ink);
+  background-color: var(--gb-desk);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--gb-desk);
+  color: var(--gb-ink);
+}
+
+*:focus-visible {
+  outline: 2px solid var(--gb-accent);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

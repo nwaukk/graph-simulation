@@ -1,0 +1,381 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { clampZoom, zoomViewAtScreenPoint } from '../../core/coordinates';
+import type { ThemePalette } from '../../core/themes';
+import { A4_HEIGHT_MM, A4_WIDTH_MM } from '../../core/types';
+import { useAppStore, type PanelId } from '../../state/useAppStore';
+import { MiniMap } from './MiniMap';
+
+interface PaperViewportProps {
+  panelId: PanelId;
+  palette: ThemePalette;
+  children: ReactNode;
+}
+
+export function PaperViewport({ panelId, palette, children }: PaperViewportProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const activeTool = useAppStore((s) => s.activeTool);
+  const spacePanActive = useAppStore((s) => s.spacePanActive);
+  const inkSettings = useAppStore((s) => s.inkSettings);
+  const view = useAppStore((s) => s.views[panelId]);
+  const size = useAppStore((s) => s.panelSizesPx[panelId]);
+  const notebook = useAppStore((s) => s.notebook);
+  const registerPanelViewportSize = useAppStore((s) => s.registerPanelViewportSize);
+  const setActivePageKind = useAppStore((s) => s.setActivePageKind);
+  const panPanelBy = useAppStore((s) => s.panPanelBy);
+  const setPanelView = useAppStore((s) => s.setPanelView);
+
+  const [isDraggingPan, setIsDraggingPan] = useState(false);
+
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const singlePanRef = useRef<{ pointerId: number; lastX: number; lastY: number } | null>(null);
+  const pinchRef = useRef<{ lastDist: number; lastMidX: number; lastMidY: number } | null>(null);
+  const scrollDragRef = useRef<{
+    axis: 'x' | 'y';
+    pointerId: number;
+    startClient: number;
+    startPan: number;
+    trackRatio: number;
+  } | null>(null);
+
+  // Observe viewport dimensions
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const report = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        registerPanelViewportSize(panelId, rect.width, rect.height);
+      }
+    };
+
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [panelId, registerPanelViewportSize]);
+
+  // Attach non-passive wheel listener for smooth zoom-to-pointer and trackpad pan
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setActivePageKind(panelId);
+
+      const rect = el.getBoundingClientRect();
+      const anchor = {
+        xPx: e.clientX - rect.left,
+        yPx: e.clientY - rect.top,
+      };
+
+      const state = useAppStore.getState();
+      const currentView = state.views[panelId];
+
+      // Shift + wheel or horizontal trackpad swipe pans
+      if (!e.ctrlKey && !e.metaKey && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15)) {
+        const dx = e.shiftKey && e.deltaX === 0 ? -e.deltaY : -e.deltaX;
+        const dy = e.shiftKey && e.deltaX === 0 ? 0 : -e.deltaY;
+        panPanelBy(panelId, dx, dy);
+        return;
+      }
+
+      // Mouse wheel & trackpad pinch zoom toward pointer
+      const intensity = e.ctrlKey || e.metaKey ? 0.01 : 0.0018;
+      const clampedDelta = Math.max(-180, Math.min(180, e.deltaY));
+      const factor = Math.exp(-clampedDelta * intensity);
+      const nextZoom = clampZoom(currentView.zoom * factor);
+      setPanelView(panelId, zoomViewAtScreenPoint(currentView, nextZoom, anchor));
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [panPanelBy, panelId, setActivePageKind, setPanelView]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    setActivePageKind(panelId);
+
+    const target = e.target as HTMLElement;
+    const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Multi-touch pinch/pan when 2 pointers are active
+    if (activePointersRef.current.size === 2) {
+      singlePanRef.current = null;
+      const pts = Array.from(activePointersRef.current.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      pinchRef.current = {
+        lastDist: Math.max(1, Math.hypot(dx, dy)),
+        lastMidX: (pts[0].x + pts[1].x) / 2,
+        lastMidY: (pts[0].y + pts[1].y) / 2,
+      };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setIsDraggingPan(true);
+      return;
+    }
+
+    const isInkTool =
+      activeTool === 'pen' || activeTool === 'highlighter' || activeTool === 'eraser';
+    const stylusTouchPan =
+      inkSettings.stylusOnly && e.pointerType === 'touch' && isInkTool;
+
+    const shouldPan =
+      activeTool === 'hand' ||
+      spacePanActive ||
+      stylusTouchPan ||
+      e.button === 1 ||
+      (e.button === 0 && !isInput && activeTool === 'interact' && e.altKey);
+
+    if (shouldPan) {
+      if (isInput) {
+        e.preventDefault();
+      }
+      singlePanRef.current = {
+        pointerId: e.pointerId,
+        lastX: e.clientX,
+        lastY: e.clientY,
+      };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setIsDraggingPan(true);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (activePointersRef.current.size === 2 && pinchRef.current) {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+
+      const panDx = midX - pinchRef.current.lastMidX;
+      const panDy = midY - pinchRef.current.lastMidY;
+      const ratio = dist / pinchRef.current.lastDist;
+
+      const currentView = useAppStore.getState().views[panelId];
+      const panned = {
+        ...currentView,
+        panX: currentView.panX + panDx,
+        panY: currentView.panY + panDy,
+      };
+      const zoomed = zoomViewAtScreenPoint(panned, clampZoom(panned.zoom * ratio), {
+        xPx: midX - rect.left,
+        yPx: midY - rect.top,
+      });
+
+      setPanelView(panelId, zoomed);
+      pinchRef.current = { lastDist: dist, lastMidX: midX, lastMidY: midY };
+      return;
+    }
+
+    if (singlePanRef.current && singlePanRef.current.pointerId === e.pointerId) {
+      const dx = e.clientX - singlePanRef.current.lastX;
+      const dy = e.clientY - singlePanRef.current.lastY;
+      singlePanRef.current.lastX = e.clientX;
+      singlePanRef.current.lastY = e.clientY;
+      panPanelBy(panelId, dx, dy);
+    }
+  };
+
+  const endPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+    if (singlePanRef.current && singlePanRef.current.pointerId === e.pointerId) {
+      singlePanRef.current = null;
+    }
+    if (activePointersRef.current.size === 0) {
+      setIsDraggingPan(false);
+    }
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const panCursor = isDraggingPan
+    ? 'cursor-grabbing'
+    : activeTool === 'hand' || spacePanActive
+      ? 'cursor-grab'
+      : 'cursor-default';
+
+  // Compute interactive scrollbars for large scrolling canvas (or zoomed-in large paper)
+  const graphPage = notebook.pages.find((p) => p.kind === 'graph');
+  const ruledPage = notebook.pages.find((p) => p.kind === 'ruled');
+  const pageWidthMm =
+    panelId === 'graph' && graphPage?.kind === 'graph'
+      ? graphPage.config.pageWidthMm
+      : panelId === 'writing' && ruledPage?.kind === 'ruled'
+        ? ruledPage.config.pageWidthMm ?? A4_WIDTH_MM
+        : A4_WIDTH_MM;
+  const pageHeightMm =
+    panelId === 'graph' && graphPage?.kind === 'graph'
+      ? graphPage.config.pageHeightMm
+      : panelId === 'writing' && ruledPage?.kind === 'ruled'
+        ? ruledPage.config.pageHeightMm ?? A4_HEIGHT_MM
+        : A4_HEIGHT_MM;
+
+  const isLargeCanvas =
+    panelId === 'graph' &&
+    graphPage?.kind === 'graph' &&
+    graphPage.config.paperPreset === 'large-canvas';
+
+  const scalePxPerMm = view.pxPerMm * view.zoom;
+  const contentW = pageWidthMm * scalePxPerMm;
+  const contentH = pageHeightMm * scalePxPerMm;
+  const showHScroll =
+    size.width > 40 && (isLargeCanvas || contentW > size.width + 8);
+  const showVScroll =
+    size.height > 40 && (isLargeCanvas || contentH > size.height + 8);
+
+  const trackW = Math.max(40, size.width - 20);
+  const trackH = Math.max(40, size.height - 20);
+  const hRange = Math.max(contentW, size.width);
+  const vRange = Math.max(contentH, size.height);
+  const hThumbW = Math.max(28, Math.min(trackW, (size.width / hRange) * trackW));
+  const vThumbH = Math.max(28, Math.min(trackH, (size.height / vRange) * trackH));
+  const hProgress =
+    contentW > size.width
+      ? Math.max(0, Math.min(1, -view.panX / (contentW - size.width)))
+      : 0.5;
+  const vProgress =
+    contentH > size.height
+      ? Math.max(0, Math.min(1, -view.panY / (contentH - size.height)))
+      : 0.5;
+  const hThumbLeft = hProgress * (trackW - hThumbW);
+  const vThumbTop = vProgress * (trackH - vThumbH);
+
+  return (
+    <div
+      ref={containerRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={endPointer}
+      onPointerCancel={endPointer}
+      className={`relative h-full w-full overflow-hidden touch-none select-none ${panCursor}`}
+      style={{ backgroundColor: palette.deskBg }}
+    >
+      {children}
+
+      {/* Horizontal scrollbar for large scrolling canvas / zoomed view */}
+      {showHScroll && (
+        <div
+          aria-hidden="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-1 left-2 z-20 h-2.5 rounded-full"
+          style={{
+            width: `${trackW}px`,
+            backgroundColor: `${palette.borderColor}66`,
+          }}
+        >
+          <div
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              const scrollable = Math.max(1, contentW - size.width);
+              const trackSpan = Math.max(1, trackW - hThumbW);
+              scrollDragRef.current = {
+                axis: 'x',
+                pointerId: e.pointerId,
+                startClient: e.clientX,
+                startPan: view.panX,
+                trackRatio: scrollable / trackSpan,
+              };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const sd = scrollDragRef.current;
+              if (!sd || sd.axis !== 'x' || sd.pointerId !== e.pointerId) return;
+              e.stopPropagation();
+              const delta = e.clientX - sd.startClient;
+              setPanelView(panelId, {
+                ...view,
+                panX: sd.startPan - delta * sd.trackRatio,
+              });
+            }}
+            onPointerUp={(e) => {
+              if (scrollDragRef.current?.pointerId === e.pointerId) {
+                scrollDragRef.current = null;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+              }
+            }}
+            className="absolute top-0 h-2.5 cursor-pointer rounded-full"
+            style={{
+              left: `${hThumbLeft}px`,
+              width: `${hThumbW}px`,
+              backgroundColor: palette.textMuted,
+              opacity: 0.72,
+            }}
+          />
+        </div>
+      )}
+
+      {/* Vertical scrollbar for large scrolling canvas / zoomed view */}
+      {showVScroll && (
+        <div
+          aria-hidden="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute right-1 top-2 z-20 w-2.5 rounded-full"
+          style={{
+            height: `${trackH}px`,
+            backgroundColor: `${palette.borderColor}66`,
+          }}
+        >
+          <div
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              const scrollable = Math.max(1, contentH - size.height);
+              const trackSpan = Math.max(1, trackH - vThumbH);
+              scrollDragRef.current = {
+                axis: 'y',
+                pointerId: e.pointerId,
+                startClient: e.clientY,
+                startPan: view.panY,
+                trackRatio: scrollable / trackSpan,
+              };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              const sd = scrollDragRef.current;
+              if (!sd || sd.axis !== 'y' || sd.pointerId !== e.pointerId) return;
+              e.stopPropagation();
+              const delta = e.clientY - sd.startClient;
+              setPanelView(panelId, {
+                ...view,
+                panY: sd.startPan - delta * sd.trackRatio,
+              });
+            }}
+            onPointerUp={(e) => {
+              if (scrollDragRef.current?.pointerId === e.pointerId) {
+                scrollDragRef.current = null;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+              }
+            }}
+            className="absolute left-0 w-2.5 cursor-pointer rounded-full"
+            style={{
+              top: `${vThumbTop}px`,
+              height: `${vThumbH}px`,
+              backgroundColor: palette.textMuted,
+              opacity: 0.72,
+            }}
+          />
+        </div>
+      )}
+
+      <MiniMap panelId={panelId} palette={palette} />
+    </div>
+  );
+}

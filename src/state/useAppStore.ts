@@ -1,0 +1,2173 @@
+import { create } from 'zustand';
+import {
+  applyCommand,
+  clonePageObject,
+  createAddEquationCommand,
+  createAddInkStrokeCommand,
+  createAddPageObjectsCommand,
+  createAddPointCommand,
+  createClearPointsCommand,
+  createDeleteEquationCommand,
+  createDeletePageObjectsCommand,
+  createDeletePointCommand,
+  createReorderPageObjectsCommand,
+  createReplacePageStrokesCommand,
+  createResetGridSettingsCommand,
+  createUpdateDataTableCommand,
+  createUpdateEquationCommand,
+  createUpdateGraphConfigCommand,
+  createUpdateGridSettingsCommand,
+  createUpdatePageObjectsCommand,
+  createUpdatePaperAndRuledCommand,
+  createUpdatePointCommand,
+  createUpdateRuledConfigCommand,
+  redoNextCommand,
+  undoLastCommand,
+  type NotebookCommand,
+} from '../core/commands';
+import {
+  clampZoom,
+  computeFitBoxView,
+  computeFitPageView,
+  DEFAULT_PX_PER_MM,
+  zoomViewAtScreenPoint,
+  type ScreenPoint,
+  type ViewTransform,
+} from '../core/coordinates';
+import {
+  buildSyncedTablePlottedPoints,
+  formatTableCellNumber,
+} from '../core/dataTable';
+import {
+  createDefaultDataTableState,
+  createDefaultNotebook,
+} from '../core/defaults';
+import {
+  anchorToPageMm,
+  convertObjectAnchorSpace,
+  createDefaultInstruments,
+  translateObjectMm,
+  type CompassInstrumentState,
+  type ProtractorInstrumentState,
+  type RulerInstrumentState,
+} from '../core/geometry';
+import {
+  computeOriginForPreset,
+  nextPointLabel,
+  snapMmToGridline,
+  type OriginPresetId,
+  type PaperGeometry,
+} from '../core/scalesAndAxes';
+import { runSelfTests, type SelfTestSuiteResult } from '../core/selfTest';
+import {
+  createDefaultWorkspacePreferences,
+  loadPrimaryNotebook,
+  loadWorkspacePreferences,
+  resetPrimaryNotebook,
+  saveNotebook,
+  saveWorkspacePreferences,
+  type WorkspacePreferences,
+} from '../core/storage';
+import {
+  createDefaultAppearance,
+  resolveThemePalette,
+  THEME_PRESETS,
+  type AppearanceSettings,
+  type CustomAppearanceOverrides,
+  type ThemeId,
+} from '../core/themes';
+import { createDefaultInkSettings } from '../core/ink';
+import {
+  A4_HEIGHT_MM,
+  A4_WIDTH_MM,
+  EQUATION_PALETTE,
+  GRAPH_OBJECT_COLORS,
+  type AnchorSpace,
+  type AngleUnit,
+  type AxisScale,
+  type DataTableState,
+  type EquationLineStyle,
+  type EquationObject,
+  type GraphPage,
+  type GridSettings,
+  type InkStrokeObject,
+  type InkToolSettings,
+  type MathsToolKind,
+  type Notebook,
+  type PageObject,
+  type PlottedPointObject,
+  type PointMarkerStyle,
+  type RuledPage,
+  type RuledPageConfig,
+  type SelectionMode,
+  type ShapeKind,
+  type StrokeDashStyle,
+} from '../core/types';
+import {
+  createDefaultDockConfig,
+  createDefaultWorkspaceLayout,
+  type ActiveTool,
+  type DockConfig,
+  type DockDensity,
+  type DockOrientation,
+  type DockPosition,
+  type DockToolGroupId,
+  type ViewMode,
+  type WorkspaceLayoutConfig,
+} from '../core/workspace';
+
+export interface ShapeToolSettings {
+  shapeType: ShapeKind;
+  strokeColor: string;
+  strokeWidthMm: number;
+  dashStyle: StrokeDashStyle;
+  fillColor: string | null;
+  useGradientFill: boolean;
+  gradientColor2: string;
+  gradientAngleDeg: number;
+  opacity: number;
+  defaultAnchorSpace: AnchorSpace;
+  fontSizeMm: number;
+  gridSnap: boolean;
+}
+
+export function createDefaultShapeSettings(): ShapeToolSettings {
+  return {
+    shapeType: 'rectangle',
+    strokeColor: '#1B2A4A',
+    strokeWidthMm: 0.5,
+    dashStyle: 'solid',
+    fillColor: null,
+    useGradientFill: false,
+    gradientColor2: '#0072B2',
+    gradientAngleDeg: 45,
+    opacity: 1,
+    defaultAnchorSpace: 'paper',
+    fontSizeMm: 4.5,
+    gridSnap: false,
+  };
+}
+
+export type ActivePanel =
+  | 'none'
+  | 'grid-settings'
+  | 'ruled-settings'
+  | 'scales-paper'
+  | 'scale-lab'
+  | 'points'
+  | 'calibration'
+  | 'appearance'
+  | 'self-test';
+
+export type PanelId = 'graph' | 'writing';
+
+export interface PanelViewportSize {
+  width: number;
+  height: number;
+}
+
+interface AppState {
+  notebook: Notebook;
+  undoStack: NotebookCommand[];
+  redoStack: NotebookCommand[];
+
+  loading: boolean;
+  loadError: string | null;
+  saveError: string | null;
+
+  pxPerMm: number;
+  activePageKind: PanelId;
+  activeTool: ActiveTool;
+  spacePanActive: boolean;
+  pointSnapEnabled: boolean;
+  selectedPointId: string | null;
+  rulerVisible: boolean;
+  rulerOrientation: 'horizontal' | 'vertical';
+
+  panelSizesPx: Record<PanelId, PanelViewportSize>;
+  views: Record<PanelId, ViewTransform>;
+  fitZooms: Record<PanelId, number>;
+
+  layout: WorkspaceLayoutConfig;
+  dock: DockConfig;
+  appearance: AppearanceSettings;
+  inkSettings: InkToolSettings;
+
+  // Day 6: Shapes, Selection, Maths tools & Virtual instruments
+  selectionMode: SelectionMode;
+  selectedObjectIds: string[];
+  clipboardObjects: PageObject[];
+  editingTextId: string | null;
+  shapeSettings: ShapeToolSettings;
+  activeMathsTool: MathsToolKind;
+  instruments: {
+    ruler: RulerInstrumentState;
+    protractor: ProtractorInstrumentState;
+    compass: CompassInstrumentState;
+  };
+
+  // Day 7: Equations, Data Table Drawer & Two-Way Selection
+  dataDrawerOpen: boolean;
+  dataDrawerTab: 'equations' | 'table';
+  dataDrawerMode: 'docked' | 'floating';
+  dataDrawerCollapsed: boolean;
+  dataDrawerFloatingPos: { x: number; y: number };
+  selectedTableRowId: string | null;
+  scaleLabPrefillRange: {
+    xMin: number;
+    xMax: number;
+    yMin: number;
+    yMax: number;
+  } | null;
+
+  activeModal: ActivePanel;
+  selfTestResult: SelfTestSuiteResult | null;
+
+  initialize: () => Promise<void>;
+  retryLoad: () => Promise<void>;
+  resetNotebookToDefault: () => Promise<void>;
+  dismissSaveError: () => void;
+
+  setActivePageKind: (kind: PanelId) => void;
+  setActiveTool: (tool: ActiveTool) => void;
+  setSpacePanActive: (active: boolean) => void;
+  setPointSnapEnabled: (enabled: boolean) => void;
+  setSelectedPointId: (pointId: string | null) => void;
+  setRulerVisible: (visible: boolean) => void;
+  toggleRulerVisible: () => void;
+  setRulerOrientation: (orientation: 'horizontal' | 'vertical') => void;
+  setActiveModal: (panel: ActivePanel) => void;
+  setCalibratedPxPerMm: (nextPxPerMm: number) => void;
+
+  // Panel & Layout actions
+  setViewMode: (mode: ViewMode) => void;
+  setSplitSizes: (graphPct: number, writingPct: number) => void;
+  setPanelHidden: (panel: PanelId, hidden: boolean) => void;
+  setMobileActiveTab: (tab: PanelId) => void;
+  resetWorkspaceLayout: () => void;
+
+  // Viewport zoom & pan actions
+  registerPanelViewportSize: (panel: PanelId, width: number, height: number) => void;
+  setPanelView: (panel: PanelId, view: ViewTransform) => void;
+  panPanelBy: (panel: PanelId, deltaX: number, deltaY: number) => void;
+  zoomPanelAtPoint: (panel: PanelId, nextZoom: number, anchor: ScreenPoint) => void;
+  zoomPanelByFactor: (panel: PanelId, factor: number, anchor?: ScreenPoint) => void;
+  fitPanelPage: (panel: PanelId) => void;
+  fitGraphGrid: () => void;
+  resetPanelView: (panel: PanelId) => void;
+
+  // Dock actions
+  setDockPosition: (position: DockPosition) => void;
+  setDockOrientation: (orientation: DockOrientation) => void;
+  setDockDensity: (density: DockDensity) => void;
+  setDockCollapsed: (collapsed: boolean) => void;
+  setDockFloatingPos: (pos: { x: number; y: number }) => void;
+  toggleDockGroupHidden: (group: DockToolGroupId) => void;
+  resetDockPosition: () => void;
+
+  // Theme & appearance actions
+  setThemeId: (themeId: ThemeId) => void;
+  setFontSizePx: (sizePx: number) => void;
+  setAppearanceOverride: (key: keyof CustomAppearanceOverrides, color: string | null) => void;
+  resetAppearance: () => void;
+
+  // Notebook command actions
+  executeNotebookCommand: (command: NotebookCommand) => void;
+  undo: () => void;
+  redo: () => void;
+  updateGraphGridSettings: (pageId: string, label: string, next: GridSettings) => void;
+  resetGraphGridSettings: (pageId: string) => void;
+  updateRuledPageConfig: (
+    pageId: string,
+    label: string,
+    patch: Partial<RuledPageConfig>,
+  ) => void;
+
+  // Day 3: Scales, Origin, Paper & Points
+  updateGraphScale: (pageId: string, axis: 'x' | 'y', nextScale: AxisScale) => void;
+  updateGraphOrigin: (
+    pageId: string,
+    nextOriginMm: { x: number; y: number },
+    label?: string,
+  ) => void;
+  applyOriginPreset: (pageId: string, preset: OriginPresetId) => void;
+  updateGraphAxisDisplay: (
+    pageId: string,
+    patch: { showAxes?: boolean; axisNames?: { x: string; y: string } },
+  ) => void;
+  updatePaperFormat: (
+    graphPageId: string,
+    geometry: PaperGeometry,
+    syncRuledPage: boolean,
+  ) => void;
+  applyScaleLabConfig: (
+    graphPageId: string,
+    input: {
+      scaleX: AxisScale;
+      scaleY: AxisScale;
+      originMm: { x: number; y: number };
+      paperGeometry?: PaperGeometry;
+      syncRuledPage?: boolean;
+      label?: string;
+    },
+  ) => void;
+  addPlottedPoint: (
+    pageId: string,
+    input: {
+      x: number;
+      y: number;
+      label?: string;
+      color?: string;
+      marker?: PointMarkerStyle;
+      showCoordinates?: boolean;
+    },
+  ) => PlottedPointObject | null;
+  updatePlottedPoint: (
+    pageId: string,
+    pointId: string,
+    patch: Partial<Omit<PlottedPointObject, 'id' | 'kind' | 'createdAt'>>,
+    label?: string,
+  ) => void;
+  deletePlottedPoint: (pageId: string, pointId: string) => void;
+  clearPlottedPoints: (pageId: string) => void;
+
+  // Day 5: Handwriting & Stylus Ink
+  updateInkSettings: (patch: Partial<InkToolSettings>) => void;
+  addInkStroke: (pageId: string, stroke: InkStrokeObject) => void;
+  replacePageInkStrokes: (
+    pageId: string,
+    label: string,
+    nextStrokes: InkStrokeObject[],
+  ) => void;
+  clearPageInkStrokes: (pageId: string) => void;
+
+  // Day 6: Shapes, Selection, Erasers, Maths tools & Instruments
+  setSelectionMode: (mode: SelectionMode) => void;
+  setSelectedObjectIds: (ids: string[]) => void;
+  clearSelection: () => void;
+  setEditingTextId: (id: string | null) => void;
+  updateShapeSettings: (patch: Partial<ShapeToolSettings>) => void;
+  setActiveMathsTool: (tool: MathsToolKind) => void;
+  toggleInstrument: (kind: 'ruler' | 'protractor' | 'compass') => void;
+  updateRulerInstrument: (patch: Partial<RulerInstrumentState>) => void;
+  updateProtractorInstrument: (patch: Partial<ProtractorInstrumentState>) => void;
+  updateCompassInstrument: (patch: Partial<CompassInstrumentState>) => void;
+  addPageObjects: (pageId: string, label: string, objects: PageObject[]) => void;
+  updatePageObjects: (
+    pageId: string,
+    label: string,
+    prevObjects: PageObject[],
+    nextObjects: PageObject[],
+  ) => void;
+  deletePageObjects: (pageId: string, label: string, targetIds: string[]) => void;
+  duplicateSelectedObjects: (pageId?: string) => void;
+  copySelectedObjects: () => void;
+  pasteClipboardObjects: (targetPageId?: string) => void;
+  groupSelectedObjects: (pageId?: string) => void;
+  ungroupSelectedObjects: (pageId?: string) => void;
+  convertSelectedAnchorSpace: (targetSpace: AnchorSpace, pageId?: string) => void;
+  reorderSelectedObjects: (direction: 'forward' | 'backward', pageId?: string) => void;
+
+  // Day 7: Equations, Data Table & Two-Way Selection
+  setDataDrawerOpen: (open: boolean) => void;
+  setDataDrawerTab: (tab: 'equations' | 'table') => void;
+  setDataDrawerMode: (mode: 'docked' | 'floating') => void;
+  setDataDrawerCollapsed: (collapsed: boolean) => void;
+  setDataDrawerFloatingPos: (pos: { x: number; y: number }) => void;
+  openScaleLabWithRange: (range: {
+    xMin: number;
+    xMax: number;
+    yMin: number;
+    yMax: number;
+  }) => void;
+  clearScaleLabPrefillRange: () => void;
+  addEquation: (
+    pageId: string,
+    input: {
+      expression: string;
+      label?: string;
+      color?: string;
+      lineStyle?: EquationLineStyle;
+      angleUnit?: AngleUnit;
+      visible?: boolean;
+      showLegend?: boolean;
+    },
+  ) => EquationObject | null;
+  updateEquation: (
+    pageId: string,
+    equationId: string,
+    patch: Partial<Omit<EquationObject, 'id' | 'kind' | 'createdAt'>>,
+    label?: string,
+  ) => void;
+  deleteEquation: (pageId: string, equationId: string) => void;
+  updateDataTable: (
+    pageId: string,
+    label: string,
+    updater: (prev: DataTableState) => DataTableState,
+    forceSyncPoints?: boolean,
+  ) => void;
+  plotTablePointsNow: (pageId: string) => void;
+  selectTableRow: (pageId: string, rowId: string | null) => void;
+
+  executeSelfTests: () => void;
+}
+
+function getGraphPage(notebook: Notebook, pageId: string): GraphPage | undefined {
+  const page = notebook.pages.find((p) => p.id === pageId);
+  return page && page.kind === 'graph' ? page : undefined;
+}
+
+function getRuledPage(notebook: Notebook, pageId: string): RuledPage | undefined {
+  const page = notebook.pages.find((p) => p.id === pageId);
+  return page && page.kind === 'ruled' ? page : undefined;
+}
+
+function getPageDimensionsMm(
+  notebook: Notebook,
+  panel: PanelId,
+): { widthMm: number; heightMm: number; isLargeCanvas: boolean } {
+  if (panel === 'graph') {
+    const graphPage = notebook.pages.find((p) => p.kind === 'graph');
+    if (graphPage && graphPage.kind === 'graph') {
+      return {
+        widthMm: graphPage.config.pageWidthMm ?? A4_WIDTH_MM,
+        heightMm: graphPage.config.pageHeightMm ?? A4_HEIGHT_MM,
+        isLargeCanvas: graphPage.config.paperPreset === 'large-canvas',
+      };
+    }
+  } else {
+    const ruledPage = notebook.pages.find((p) => p.kind === 'ruled');
+    if (ruledPage && ruledPage.kind === 'ruled') {
+      return {
+        widthMm: ruledPage.config.pageWidthMm ?? A4_WIDTH_MM,
+        heightMm: ruledPage.config.pageHeightMm ?? A4_HEIGHT_MM,
+        isLargeCanvas: false,
+      };
+    }
+  }
+  return { widthMm: A4_WIDTH_MM, heightMm: A4_HEIGHT_MM, isLargeCanvas: false };
+}
+
+function buildPreferencesSnapshot(state: AppState): WorkspacePreferences {
+  return {
+    schemaVersion: 1,
+    id: 'workspace-primary',
+    pxPerMm: state.pxPerMm,
+    layout: state.layout,
+    dock: state.dock,
+    appearance: state.appearance,
+    ink: state.inkSettings,
+  };
+}
+
+function persistPrefs(state: AppState): void {
+  void saveWorkspacePreferences(buildPreferencesSnapshot(state));
+}
+
+function createInitialView(pxPerMm: number): ViewTransform {
+  return {
+    panX: 16,
+    panY: 16,
+    zoom: 0.75,
+    pxPerMm,
+  };
+}
+
+export const useAppStore = create<AppState>((set, get) => {
+  const defaults = createDefaultWorkspacePreferences();
+
+  return {
+    notebook: createDefaultNotebook(),
+    undoStack: [],
+    redoStack: [],
+
+    loading: true,
+    loadError: null,
+    saveError: null,
+
+    pxPerMm: defaults.pxPerMm,
+    activePageKind: 'graph',
+    activeTool: 'interact',
+    spacePanActive: false,
+    pointSnapEnabled: true,
+    selectedPointId: null,
+    rulerVisible: false,
+    rulerOrientation: 'horizontal',
+
+    panelSizesPx: {
+      graph: { width: 0, height: 0 },
+      writing: { width: 0, height: 0 },
+    },
+    views: {
+      graph: createInitialView(defaults.pxPerMm),
+      writing: createInitialView(defaults.pxPerMm),
+    },
+    fitZooms: {
+      graph: 0.75,
+      writing: 0.75,
+    },
+
+    layout: defaults.layout,
+    dock: defaults.dock,
+    appearance: defaults.appearance,
+    inkSettings: defaults.ink ?? createDefaultInkSettings(),
+
+    selectionMode: 'click',
+    selectedObjectIds: [],
+    clipboardObjects: [],
+    editingTextId: null,
+    shapeSettings: createDefaultShapeSettings(),
+    activeMathsTool: 'parallel',
+    instruments: createDefaultInstruments(),
+
+    dataDrawerOpen: false,
+    dataDrawerTab: 'equations',
+    dataDrawerMode: 'docked',
+    dataDrawerCollapsed: false,
+    dataDrawerFloatingPos: { x: 24, y: 76 },
+    selectedTableRowId: null,
+    scaleLabPrefillRange: null,
+
+    activeModal: 'none',
+    selfTestResult: null,
+
+    initialize: async () => {
+      set({ loading: true, loadError: null });
+      try {
+        const [loadedNotebook, loadedPrefs] = await Promise.all([
+          loadPrimaryNotebook(),
+          loadWorkspacePreferences(),
+        ]);
+
+        const pxPerMm = loadedPrefs.pxPerMm || DEFAULT_PX_PER_MM;
+        const current = get();
+        const nextViews = {
+          graph: { ...current.views.graph, pxPerMm },
+          writing: { ...current.views.writing, pxPerMm },
+        };
+
+        set({
+          notebook: loadedNotebook,
+          pxPerMm,
+          views: nextViews,
+          layout: loadedPrefs.layout,
+          dock: loadedPrefs.dock,
+          appearance: loadedPrefs.appearance,
+          inkSettings: loadedPrefs.ink ?? createDefaultInkSettings(),
+          undoStack: [],
+          redoStack: [],
+          loading: false,
+          loadError: null,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Unable to load saved notebook from browser storage.';
+        set({
+          loading: false,
+          loadError: message,
+        });
+      }
+    },
+
+    retryLoad: async () => {
+      await get().initialize();
+    },
+
+    resetNotebookToDefault: async () => {
+      try {
+        const fresh = await resetPrimaryNotebook();
+        set({
+          notebook: fresh,
+          undoStack: [],
+          redoStack: [],
+          selectedPointId: null,
+          loadError: null,
+          saveError: null,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Could not reset notebook in browser storage.';
+        set({ saveError: message });
+      }
+    },
+
+    dismissSaveError: () => set({ saveError: null }),
+
+    setActivePageKind: (kind) => set({ activePageKind: kind }),
+    setActiveTool: (tool) =>
+      set((state) => ({
+        activeTool: tool,
+        editingTextId: tool === 'interact' ? state.editingTextId : null,
+      })),
+    setSpacePanActive: (active) => set({ spacePanActive: active }),
+    setPointSnapEnabled: (enabled) => set({ pointSnapEnabled: enabled }),
+    setSelectedPointId: (pointId) => {
+      if (!pointId) {
+        set({ selectedPointId: null, selectedTableRowId: null });
+        return;
+      }
+      const gp = get().notebook.pages.find((p) => p.kind === 'graph');
+      const pt =
+        gp && gp.kind === 'graph'
+          ? gp.objects.find(
+              (o): o is PlottedPointObject => o.id === pointId && o.kind === 'point',
+            )
+          : undefined;
+      set({
+        selectedPointId: pointId,
+        selectedTableRowId: pt?.tableRowId ?? null,
+      });
+    },
+    setRulerVisible: (visible) => set({ rulerVisible: visible }),
+    toggleRulerVisible: () => set((s) => ({ rulerVisible: !s.rulerVisible })),
+    setRulerOrientation: (orientation) => set({ rulerOrientation: orientation }),
+
+    setActiveModal: (panel) => {
+      if (panel === 'self-test') {
+        const result = runSelfTests();
+        set({ activeModal: panel, selfTestResult: result });
+        return;
+      }
+      set({ activeModal: panel });
+    },
+
+    setCalibratedPxPerMm: (nextPxPerMm) => {
+      if (!Number.isFinite(nextPxPerMm) || nextPxPerMm <= 0) return;
+      set((state) => {
+        const nextViews = {
+          graph: { ...state.views.graph, pxPerMm: nextPxPerMm },
+          writing: { ...state.views.writing, pxPerMm: nextPxPerMm },
+        };
+        const graphDims = getPageDimensionsMm(state.notebook, 'graph');
+        const writingDims = getPageDimensionsMm(state.notebook, 'writing');
+        const gSize = state.panelSizesPx.graph;
+        const wSize = state.panelSizesPx.writing;
+
+        const nextFitZooms = {
+          graph:
+            gSize.width > 0 && gSize.height > 0
+              ? computeFitPageView(
+                  gSize.width,
+                  gSize.height,
+                  graphDims.widthMm,
+                  graphDims.heightMm,
+                  nextPxPerMm,
+                  20,
+                ).zoom
+              : state.fitZooms.graph,
+          writing:
+            wSize.width > 0 && wSize.height > 0
+              ? computeFitPageView(
+                  wSize.width,
+                  wSize.height,
+                  writingDims.widthMm,
+                  writingDims.heightMm,
+                  nextPxPerMm,
+                  20,
+                ).zoom
+              : state.fitZooms.writing,
+        };
+
+        const nextState = {
+          ...state,
+          pxPerMm: nextPxPerMm,
+          views: nextViews,
+          fitZooms: nextFitZooms,
+        };
+        persistPrefs(nextState);
+        return {
+          pxPerMm: nextPxPerMm,
+          views: nextViews,
+          fitZooms: nextFitZooms,
+        };
+      });
+    },
+
+    setViewMode: (mode) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          viewMode: mode,
+          hiddenPanels:
+            mode === 'split'
+              ? { graph: false, writing: false }
+              : mode === 'graph-only'
+                ? { graph: false, writing: true }
+                : { graph: true, writing: false },
+          mobileActiveTab:
+            mode === 'writing-only'
+              ? 'writing'
+              : mode === 'graph-only'
+                ? 'graph'
+                : state.layout.mobileActiveTab,
+        };
+        const nextState = { ...state, layout: nextLayout };
+        persistPrefs(nextState);
+        return {
+          layout: nextLayout,
+          activePageKind: mode === 'writing-only' ? 'writing' : 'graph',
+        };
+      });
+    },
+
+    setSplitSizes: (graphPct, writingPct) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          splitSizes: {
+            graph: Math.round(graphPct * 10) / 10,
+            writing: Math.round(writingPct * 10) / 10,
+          },
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    setPanelHidden: (panel, hidden) => {
+      set((state) => {
+        const hiddenPanels = {
+          ...state.layout.hiddenPanels,
+          [panel]: hidden,
+        };
+        let viewMode: ViewMode = 'split';
+        if (!hiddenPanels.graph && hiddenPanels.writing) {
+          viewMode = 'graph-only';
+        } else if (hiddenPanels.graph && !hiddenPanels.writing) {
+          viewMode = 'writing-only';
+        }
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          hiddenPanels,
+          viewMode,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    setMobileActiveTab: (tab) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          mobileActiveTab: tab,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout, activePageKind: tab };
+      });
+    },
+
+    resetWorkspaceLayout: () => {
+      set((state) => {
+        const nextLayout = createDefaultWorkspaceLayout();
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    registerPanelViewportSize: (panel, width, height) => {
+      if (width <= 0 || height <= 0) return;
+      const state = get();
+      const prevSize = state.panelSizesPx[panel];
+      const dims = getPageDimensionsMm(state.notebook, panel);
+      const fitView = computeFitPageView(
+        width,
+        height,
+        dims.widthMm,
+        dims.heightMm,
+        state.pxPerMm,
+        20,
+      );
+
+      const wasUninitialized = prevSize.width === 0 || prevSize.height === 0;
+      const prevFitZoom = state.fitZooms[panel];
+      const currentView = state.views[panel];
+      const wasAtFit = Math.abs(currentView.zoom - prevFitZoom) < 0.025;
+
+      let initialOrUpdatedView = currentView;
+      if (wasUninitialized) {
+        if (dims.isLargeCanvas) {
+          // For large scrolling canvas, start at 100% zoom centred on the grid origin
+          const graphPage = state.notebook.pages.find((p) => p.kind === 'graph');
+          const ox =
+            graphPage && graphPage.kind === 'graph'
+              ? graphPage.config.gridOffsetXmm + graphPage.config.originMm.x
+              : dims.widthMm / 2;
+          const oy =
+            graphPage && graphPage.kind === 'graph'
+              ? graphPage.config.gridOffsetYmm + graphPage.config.originMm.y
+              : dims.heightMm / 2;
+          const scale = state.pxPerMm;
+          initialOrUpdatedView = {
+            panX: Math.round(width / 2 - ox * scale),
+            panY: Math.round(height / 2 - oy * scale),
+            zoom: 1,
+            pxPerMm: state.pxPerMm,
+          };
+        } else {
+          initialOrUpdatedView = fitView;
+        }
+      } else if (wasAtFit && !dims.isLargeCanvas) {
+        initialOrUpdatedView = fitView;
+      }
+
+      set({
+        panelSizesPx: {
+          ...state.panelSizesPx,
+          [panel]: { width, height },
+        },
+        fitZooms: {
+          ...state.fitZooms,
+          [panel]: fitView.zoom,
+        },
+        views: {
+          ...state.views,
+          [panel]: initialOrUpdatedView,
+        },
+      });
+    },
+
+    setPanelView: (panel, view) => {
+      set((state) => ({
+        views: {
+          ...state.views,
+          [panel]: view,
+        },
+      }));
+    },
+
+    panPanelBy: (panel, deltaX, deltaY) => {
+      set((state) => {
+        const current = state.views[panel];
+        return {
+          views: {
+            ...state.views,
+            [panel]: {
+              ...current,
+              panX: current.panX + deltaX,
+              panY: current.panY + deltaY,
+            },
+          },
+        };
+      });
+    },
+
+    zoomPanelAtPoint: (panel, nextZoom, anchor) => {
+      set((state) => {
+        const current = state.views[panel];
+        return {
+          views: {
+            ...state.views,
+            [panel]: zoomViewAtScreenPoint(current, nextZoom, anchor),
+          },
+        };
+      });
+    },
+
+    zoomPanelByFactor: (panel, factor, anchor) => {
+      const state = get();
+      const size = state.panelSizesPx[panel];
+      const current = state.views[panel];
+      const targetAnchor: ScreenPoint = anchor ?? {
+        xPx: size.width > 0 ? size.width / 2 : 200,
+        yPx: size.height > 0 ? size.height / 2 : 200,
+      };
+      const nextZoom = clampZoom(current.zoom * factor);
+      set({
+        views: {
+          ...state.views,
+          [panel]: zoomViewAtScreenPoint(current, nextZoom, targetAnchor),
+        },
+      });
+    },
+
+    fitPanelPage: (panel) => {
+      const state = get();
+      const size = state.panelSizesPx[panel];
+      if (size.width <= 0 || size.height <= 0) return;
+      const dims = getPageDimensionsMm(state.notebook, panel);
+      const fit = computeFitPageView(
+        size.width,
+        size.height,
+        dims.widthMm,
+        dims.heightMm,
+        state.pxPerMm,
+        20,
+      );
+      set({
+        fitZooms: { ...state.fitZooms, [panel]: fit.zoom },
+        views: { ...state.views, [panel]: fit },
+      });
+    },
+
+    fitGraphGrid: () => {
+      const state = get();
+      const size = state.panelSizesPx.graph;
+      const graphPage = state.notebook.pages.find((p) => p.kind === 'graph');
+      if (size.width <= 0 || size.height <= 0 || !graphPage || graphPage.kind !== 'graph') {
+        return;
+      }
+      const { gridOffsetXmm, gridOffsetYmm, gridWidthMm, gridHeightMm } = graphPage.config;
+      const fit = computeFitBoxView(
+        size.width,
+        size.height,
+        gridOffsetXmm,
+        gridOffsetYmm,
+        gridWidthMm,
+        gridHeightMm,
+        state.pxPerMm,
+        16,
+      );
+      set({
+        views: { ...state.views, graph: fit },
+      });
+    },
+
+    resetPanelView: (panel) => {
+      const state = get();
+      const size = state.panelSizesPx[panel];
+      const dims = getPageDimensionsMm(state.notebook, panel);
+      const view =
+        size.width > 0 && size.height > 0
+          ? computeFitBoxView(
+              size.width,
+              size.height,
+              0,
+              0,
+              dims.widthMm,
+              dims.heightMm,
+              state.pxPerMm,
+              20,
+            )
+          : createInitialView(state.pxPerMm);
+
+      if (size.width > 0 && size.height > 0) {
+        const zoom100 = 1;
+        const scale = state.pxPerMm * zoom100;
+        const centered100: ViewTransform = {
+          panX: Math.round((size.width - dims.widthMm * scale) / 2),
+          panY: Math.max(16, Math.round((size.height - dims.heightMm * scale) / 2)),
+          zoom: zoom100,
+          pxPerMm: state.pxPerMm,
+        };
+        set({
+          views: { ...state.views, [panel]: centered100 },
+        });
+        return;
+      }
+
+      set({
+        views: { ...state.views, [panel]: view },
+      });
+    },
+
+    setDockPosition: (position) => {
+      set((state) => {
+        const orientation: DockOrientation =
+          position === 'top' || position === 'bottom'
+            ? 'horizontal'
+            : position === 'left' || position === 'right'
+              ? 'vertical'
+              : state.dock.orientation;
+        const nextDock: DockConfig = {
+          ...state.dock,
+          position,
+          orientation,
+        };
+        persistPrefs({ ...state, dock: nextDock });
+        return { dock: nextDock };
+      });
+    },
+
+    setDockOrientation: (orientation) => {
+      set((state) => {
+        const nextDock: DockConfig = { ...state.dock, orientation };
+        persistPrefs({ ...state, dock: nextDock });
+        return { dock: nextDock };
+      });
+    },
+
+    setDockDensity: (density) => {
+      set((state) => {
+        const nextDock: DockConfig = { ...state.dock, density };
+        persistPrefs({ ...state, dock: nextDock });
+        return { dock: nextDock };
+      });
+    },
+
+    setDockCollapsed: (collapsed) => {
+      set((state) => {
+        const nextDock: DockConfig = { ...state.dock, collapsed };
+        persistPrefs({ ...state, dock: nextDock });
+        return { dock: nextDock };
+      });
+    },
+
+    setDockFloatingPos: (pos) => {
+      set((state) => {
+        const nextDock: DockConfig = { ...state.dock, floatingPos: pos };
+        persistPrefs({ ...state, dock: nextDock });
+        return { dock: nextDock };
+      });
+    },
+
+    toggleDockGroupHidden: (group) => {
+      set((state) => {
+        const exists = state.dock.hiddenGroups.includes(group);
+        const hiddenGroups = exists
+          ? state.dock.hiddenGroups.filter((g) => g !== group)
+          : [...state.dock.hiddenGroups, group];
+        const nextDock: DockConfig = { ...state.dock, hiddenGroups };
+        persistPrefs({ ...state, dock: nextDock });
+        return { dock: nextDock };
+      });
+    },
+
+    resetDockPosition: () => {
+      set((state) => {
+        const nextDock = createDefaultDockConfig();
+        persistPrefs({ ...state, dock: nextDock });
+        return { dock: nextDock };
+      });
+    },
+
+    setThemeId: (themeId) => {
+      set((state) => {
+        const nextAppearance: AppearanceSettings = {
+          ...state.appearance,
+          themeId,
+        };
+        const preset = THEME_PRESETS[themeId];
+        // Also update the active graph page's grid colours if they match a preset or user switches theme
+        const updatedNotebook: Notebook = {
+          ...state.notebook,
+          pages: state.notebook.pages.map((p) => {
+            if (p.kind !== 'graph') return p;
+            return {
+              ...p,
+              config: {
+                ...p.config,
+                gridSettings: {
+                  minor: {
+                    ...p.config.gridSettings.minor,
+                    color: nextAppearance.overrides.minorGrid ?? preset.minorGrid,
+                  },
+                  middle: {
+                    ...p.config.gridSettings.middle,
+                    color: nextAppearance.overrides.middleGrid ?? preset.middleGrid,
+                  },
+                  major: {
+                    ...p.config.gridSettings.major,
+                    color: nextAppearance.overrides.majorGrid ?? preset.majorGrid,
+                  },
+                },
+              },
+            };
+          }),
+        };
+        persistPrefs({ ...state, appearance: nextAppearance });
+        void saveNotebook(updatedNotebook);
+        return { appearance: nextAppearance, notebook: updatedNotebook };
+      });
+    },
+
+    setFontSizePx: (sizePx) => {
+      set((state) => {
+        const clamped = Math.max(13, Math.min(22, Math.round(sizePx)));
+        const nextAppearance: AppearanceSettings = {
+          ...state.appearance,
+          fontSizePx: clamped,
+        };
+        persistPrefs({ ...state, appearance: nextAppearance });
+        return { appearance: nextAppearance };
+      });
+    },
+
+    setAppearanceOverride: (key, color) => {
+      set((state) => {
+        const nextAppearance: AppearanceSettings = {
+          ...state.appearance,
+          overrides: {
+            ...state.appearance.overrides,
+            [key]: color,
+          },
+        };
+        const palette = resolveThemePalette(nextAppearance);
+
+        let nextNotebook = state.notebook;
+        if (key === 'minorGrid' || key === 'middleGrid' || key === 'majorGrid') {
+          nextNotebook = {
+            ...state.notebook,
+            pages: state.notebook.pages.map((p) => {
+              if (p.kind !== 'graph') return p;
+              return {
+                ...p,
+                config: {
+                  ...p.config,
+                  gridSettings: {
+                    minor: { ...p.config.gridSettings.minor, color: palette.minorGrid },
+                    middle: { ...p.config.gridSettings.middle, color: palette.middleGrid },
+                    major: { ...p.config.gridSettings.major, color: palette.majorGrid },
+                  },
+                },
+              };
+            }),
+          };
+          void saveNotebook(nextNotebook);
+        }
+
+        persistPrefs({ ...state, appearance: nextAppearance });
+        return { appearance: nextAppearance, notebook: nextNotebook };
+      });
+    },
+
+    resetAppearance: () => {
+      set((state) => {
+        const nextAppearance = createDefaultAppearance();
+        const preset = THEME_PRESETS.classic;
+        const nextNotebook: Notebook = {
+          ...state.notebook,
+          pages: state.notebook.pages.map((p) => {
+            if (p.kind !== 'graph') return p;
+            return {
+              ...p,
+              config: {
+                ...p.config,
+                gridSettings: {
+                  minor: { ...p.config.gridSettings.minor, color: preset.minorGrid },
+                  middle: { ...p.config.gridSettings.middle, color: preset.middleGrid },
+                  major: { ...p.config.gridSettings.major, color: preset.majorGrid },
+                },
+              },
+            };
+          }),
+        };
+        persistPrefs({ ...state, appearance: nextAppearance });
+        void saveNotebook(nextNotebook);
+        return { appearance: nextAppearance, notebook: nextNotebook };
+      });
+    },
+
+    executeNotebookCommand: (command) => {
+      const state = get();
+      const nextHistory = applyCommand(
+        {
+          notebook: state.notebook,
+          undoStack: state.undoStack,
+          redoStack: state.redoStack,
+        },
+        command,
+      );
+
+      set({
+        notebook: nextHistory.notebook,
+        undoStack: nextHistory.undoStack,
+        redoStack: nextHistory.redoStack,
+        saveError: null,
+      });
+
+      void saveNotebook(nextHistory.notebook).catch((error) => {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Autosave to browser storage failed. Check available storage space.';
+        set({ saveError: message });
+      });
+    },
+
+    undo: () => {
+      const state = get();
+      if (state.undoStack.length === 0) return;
+
+      const nextHistory = undoLastCommand({
+        notebook: state.notebook,
+        undoStack: state.undoStack,
+        redoStack: state.redoStack,
+      });
+
+      const validIds = new Set(
+        nextHistory.notebook.pages.flatMap((p) => p.objects.map((o) => o.id)),
+      );
+
+      set({
+        notebook: nextHistory.notebook,
+        undoStack: nextHistory.undoStack,
+        redoStack: nextHistory.redoStack,
+        selectedObjectIds: state.selectedObjectIds.filter((id) => validIds.has(id)),
+        editingTextId:
+          state.editingTextId && validIds.has(state.editingTextId) ? state.editingTextId : null,
+        saveError: null,
+      });
+
+      void saveNotebook(nextHistory.notebook).catch((error) => {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Autosave to browser storage failed after undo.';
+        set({ saveError: message });
+      });
+    },
+
+    redo: () => {
+      const state = get();
+      if (state.redoStack.length === 0) return;
+
+      const nextHistory = redoNextCommand({
+        notebook: state.notebook,
+        undoStack: state.undoStack,
+        redoStack: state.redoStack,
+      });
+
+      const validIds = new Set(
+        nextHistory.notebook.pages.flatMap((p) => p.objects.map((o) => o.id)),
+      );
+
+      set({
+        notebook: nextHistory.notebook,
+        undoStack: nextHistory.undoStack,
+        redoStack: nextHistory.redoStack,
+        selectedObjectIds: state.selectedObjectIds.filter((id) => validIds.has(id)),
+        editingTextId:
+          state.editingTextId && validIds.has(state.editingTextId) ? state.editingTextId : null,
+        saveError: null,
+      });
+
+      void saveNotebook(nextHistory.notebook).catch((error) => {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Autosave to browser storage failed after redo.';
+        set({ saveError: message });
+      });
+    },
+
+    updateGraphGridSettings: (pageId, label, next) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const cmd = createUpdateGridSettingsCommand(
+        pageId,
+        label,
+        graphPage.config.gridSettings,
+        next,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    resetGraphGridSettings: (pageId) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const cmd = createResetGridSettingsCommand(
+        pageId,
+        graphPage.config.gridSettings,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    updateRuledPageConfig: (pageId, label, patch) => {
+      const ruledPage = getRuledPage(get().notebook, pageId);
+      if (!ruledPage) return;
+
+      const prevPatch: Partial<RuledPageConfig> = {};
+      for (const key of Object.keys(patch) as Array<keyof RuledPageConfig>) {
+        (prevPatch as Record<string, unknown>)[key] = ruledPage.config[key];
+      }
+
+      const cmd = createUpdateRuledConfigCommand(pageId, label, prevPatch, patch);
+      get().executeNotebookCommand(cmd);
+    },
+
+    updateGraphScale: (pageId, axis, nextScale) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const key = axis === 'x' ? 'scaleX' : 'scaleY';
+      const prevPatch = { [key]: graphPage.config[key] };
+      const nextPatch = { [key]: { cm: nextScale.cm, units: nextScale.units } };
+      const cmd = createUpdateGraphConfigCommand(
+        pageId,
+        `Change ${axis.toUpperCase()} scale`,
+        prevPatch,
+        nextPatch,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    updateGraphOrigin: (pageId, nextOriginMm, label = 'Move axes origin') => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const clamped = {
+        x: snapMmToGridline(
+          nextOriginMm.x,
+          graphPage.config.minorStepMm,
+          graphPage.config.gridWidthMm,
+        ),
+        y: snapMmToGridline(
+          nextOriginMm.y,
+          graphPage.config.minorStepMm,
+          graphPage.config.gridHeightMm,
+        ),
+      };
+      const cmd = createUpdateGraphConfigCommand(
+        pageId,
+        label,
+        { originMm: graphPage.config.originMm },
+        { originMm: clamped },
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    applyOriginPreset: (pageId, preset) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const nextOrigin = computeOriginForPreset(preset, graphPage.config);
+      const label =
+        preset === 'four-quadrants'
+          ? 'Set origin: Four quadrants'
+          : preset === 'centre'
+            ? 'Set origin: Centre'
+            : 'Set origin: Bottom-left';
+      const cmd = createUpdateGraphConfigCommand(
+        pageId,
+        label,
+        { originMm: graphPage.config.originMm },
+        { originMm: nextOrigin },
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    updateGraphAxisDisplay: (pageId, patch) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const prevPatch: { showAxes?: boolean; axisNames?: { x: string; y: string } } = {};
+      if (patch.showAxes !== undefined) prevPatch.showAxes = graphPage.config.showAxes;
+      if (patch.axisNames !== undefined) prevPatch.axisNames = graphPage.config.axisNames;
+      const cmd = createUpdateGraphConfigCommand(
+        pageId,
+        'Update axis display',
+        prevPatch,
+        patch,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    updatePaperFormat: (graphPageId, geometry, syncRuledPage) => {
+      const state = get();
+      const graphPage = getGraphPage(state.notebook, graphPageId);
+      if (!graphPage) return;
+
+      // Re-anchor origin proportionally or cleanly onto a major gridline inside the new paper
+      const nextOrigin = computeOriginForPreset('four-quadrants', {
+        gridWidthMm: geometry.gridWidthMm,
+        gridHeightMm: geometry.gridHeightMm,
+        majorStepMm: graphPage.config.majorStepMm,
+        middleStepMm: graphPage.config.middleStepMm,
+      });
+
+      const prevGraphPatch = {
+        paperPreset: graphPage.config.paperPreset,
+        paperOrientation: graphPage.config.paperOrientation,
+        pageWidthMm: graphPage.config.pageWidthMm,
+        pageHeightMm: graphPage.config.pageHeightMm,
+        gridWidthMm: graphPage.config.gridWidthMm,
+        gridHeightMm: graphPage.config.gridHeightMm,
+        gridOffsetXmm: graphPage.config.gridOffsetXmm,
+        gridOffsetYmm: graphPage.config.gridOffsetYmm,
+        originMm: graphPage.config.originMm,
+      };
+      const nextGraphPatch = {
+        ...geometry,
+        originMm: nextOrigin,
+      };
+
+      const ruledPage = state.notebook.pages.find((p) => p.kind === 'ruled');
+      const shouldSyncRuled =
+        syncRuledPage &&
+        ruledPage &&
+        ruledPage.kind === 'ruled' &&
+        geometry.paperPreset !== 'large-canvas';
+
+      const cmd = createUpdatePaperAndRuledCommand(
+        graphPageId,
+        shouldSyncRuled ? ruledPage.id : null,
+        `Change paper to ${geometry.paperPreset === 'large-canvas' ? 'Large canvas' : `${geometry.paperPreset} ${geometry.paperOrientation}`}`,
+        prevGraphPatch,
+        nextGraphPatch,
+        shouldSyncRuled
+          ? {
+              pageWidthMm: ruledPage.config.pageWidthMm ?? A4_WIDTH_MM,
+              pageHeightMm: ruledPage.config.pageHeightMm ?? A4_HEIGHT_MM,
+            }
+          : null,
+        shouldSyncRuled
+          ? {
+              pageWidthMm: geometry.pageWidthMm,
+              pageHeightMm: geometry.pageHeightMm,
+            }
+          : null,
+      );
+      get().executeNotebookCommand(cmd);
+
+      // Update view nicely for the new paper size
+      const gSize = get().panelSizesPx.graph;
+      if (gSize.width > 0 && gSize.height > 0) {
+        if (geometry.paperPreset === 'large-canvas') {
+          const ox = geometry.gridOffsetXmm + nextOrigin.x;
+          const oy = geometry.gridOffsetYmm + nextOrigin.y;
+          const fit = computeFitPageView(
+            gSize.width,
+            gSize.height,
+            geometry.pageWidthMm,
+            geometry.pageHeightMm,
+            state.pxPerMm,
+            20,
+          );
+          set({
+            fitZooms: { ...get().fitZooms, graph: fit.zoom },
+            views: {
+              ...get().views,
+              graph: {
+                panX: Math.round(gSize.width / 2 - ox * state.pxPerMm),
+                panY: Math.round(gSize.height / 2 - oy * state.pxPerMm),
+                zoom: 1,
+                pxPerMm: state.pxPerMm,
+              },
+            },
+          });
+        } else {
+          get().fitPanelPage('graph');
+        }
+      }
+      if (shouldSyncRuled) {
+        get().fitPanelPage('writing');
+      }
+    },
+
+    applyScaleLabConfig: (graphPageId, input) => {
+      const state = get();
+      const graphPage = getGraphPage(state.notebook, graphPageId);
+      if (!graphPage) return;
+
+      const geom = input.paperGeometry;
+      const targetGridW = geom ? geom.gridWidthMm : graphPage.config.gridWidthMm;
+      const targetGridH = geom ? geom.gridHeightMm : graphPage.config.gridHeightMm;
+
+      const snappedOrigin = {
+        x: snapMmToGridline(input.originMm.x, graphPage.config.minorStepMm, targetGridW),
+        y: snapMmToGridline(input.originMm.y, graphPage.config.minorStepMm, targetGridH),
+      };
+
+      const nextScaleX = { cm: input.scaleX.cm, units: input.scaleX.units };
+      const nextScaleY = { cm: input.scaleY.cm, units: input.scaleY.units };
+
+      const paperChanged =
+        geom !== undefined &&
+        (geom.paperPreset !== graphPage.config.paperPreset ||
+          geom.paperOrientation !== graphPage.config.paperOrientation ||
+          Math.abs(geom.pageWidthMm - graphPage.config.pageWidthMm) > 1e-6 ||
+          Math.abs(geom.pageHeightMm - graphPage.config.pageHeightMm) > 1e-6 ||
+          Math.abs(geom.gridWidthMm - graphPage.config.gridWidthMm) > 1e-6 ||
+          Math.abs(geom.gridHeightMm - graphPage.config.gridHeightMm) > 1e-6);
+
+      const actionLabel = input.label ?? 'Apply Scale Laboratory scales';
+
+      if (paperChanged && geom) {
+        const prevGraphPatch = {
+          paperPreset: graphPage.config.paperPreset,
+          paperOrientation: graphPage.config.paperOrientation,
+          pageWidthMm: graphPage.config.pageWidthMm,
+          pageHeightMm: graphPage.config.pageHeightMm,
+          gridWidthMm: graphPage.config.gridWidthMm,
+          gridHeightMm: graphPage.config.gridHeightMm,
+          gridOffsetXmm: graphPage.config.gridOffsetXmm,
+          gridOffsetYmm: graphPage.config.gridOffsetYmm,
+          originMm: graphPage.config.originMm,
+          scaleX: graphPage.config.scaleX,
+          scaleY: graphPage.config.scaleY,
+        };
+        const nextGraphPatch = {
+          ...geom,
+          originMm: snappedOrigin,
+          scaleX: nextScaleX,
+          scaleY: nextScaleY,
+        };
+
+        const ruledPage = state.notebook.pages.find((p) => p.kind === 'ruled');
+        const shouldSyncRuled =
+          Boolean(input.syncRuledPage ?? true) &&
+          ruledPage !== undefined &&
+          ruledPage.kind === 'ruled' &&
+          geom.paperPreset !== 'large-canvas';
+
+        const cmd = createUpdatePaperAndRuledCommand(
+          graphPageId,
+          shouldSyncRuled ? ruledPage.id : null,
+          actionLabel,
+          prevGraphPatch,
+          nextGraphPatch,
+          shouldSyncRuled
+            ? {
+                pageWidthMm: ruledPage.config.pageWidthMm ?? A4_WIDTH_MM,
+                pageHeightMm: ruledPage.config.pageHeightMm ?? A4_HEIGHT_MM,
+              }
+            : null,
+          shouldSyncRuled
+            ? {
+                pageWidthMm: geom.pageWidthMm,
+                pageHeightMm: geom.pageHeightMm,
+              }
+            : null,
+        );
+        get().executeNotebookCommand(cmd);
+
+        const gSize = get().panelSizesPx.graph;
+        if (gSize.width > 0 && gSize.height > 0) {
+          get().fitPanelPage('graph');
+        }
+        if (shouldSyncRuled) {
+          get().fitPanelPage('writing');
+        }
+      } else {
+        const prevPatch = {
+          scaleX: graphPage.config.scaleX,
+          scaleY: graphPage.config.scaleY,
+          originMm: graphPage.config.originMm,
+        };
+        const nextPatch = {
+          scaleX: nextScaleX,
+          scaleY: nextScaleY,
+          originMm: snappedOrigin,
+        };
+        const cmd = createUpdateGraphConfigCommand(
+          graphPageId,
+          actionLabel,
+          prevPatch,
+          nextPatch,
+        );
+        get().executeNotebookCommand(cmd);
+      }
+    },
+
+    addPlottedPoint: (pageId, input) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return null;
+      const point: PlottedPointObject = {
+        id: `pt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        kind: 'point',
+        zIndex: graphPage.objects.length + 1,
+        createdAt: new Date().toISOString(),
+        x: input.x,
+        y: input.y,
+        label: input.label !== undefined ? input.label : nextPointLabel(graphPage.objects),
+        color: input.color ?? GRAPH_OBJECT_COLORS[0],
+        marker: input.marker ?? 'cross',
+        showCoordinates: input.showCoordinates ?? true,
+      };
+      const cmd = createAddPointCommand(pageId, point);
+      get().executeNotebookCommand(cmd);
+      set({ selectedPointId: point.id });
+      return point;
+    },
+
+    updatePlottedPoint: (pageId, pointId, patch, label = 'Update plotted point') => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const existing = graphPage.objects.find(
+        (obj): obj is PlottedPointObject => obj.id === pointId && obj.kind === 'point',
+      );
+      if (!existing) return;
+      const next: PlottedPointObject = {
+        ...existing,
+        ...patch,
+      };
+      if (existing.tableRowId) {
+        const prevTable = graphPage.dataTable ?? createDefaultDataTableState();
+        const prevTablePoints = graphPage.objects.filter(
+          (o): o is PlottedPointObject => o.kind === 'point' && Boolean(o.tableRowId),
+        );
+        const nextRows = prevTable.rows.map((row) => {
+          if (row.id !== existing.tableRowId) return row;
+          const xMoved = patch.x !== undefined && patch.x !== existing.x;
+          const yMoved = patch.y !== undefined && patch.y !== existing.y;
+          const nextX = patch.x ?? row.xNum;
+          const nextY = patch.y ?? row.yNum;
+          return {
+            ...row,
+            x: nextX !== null ? formatTableCellNumber(nextX) : row.x,
+            y: nextY !== null ? formatTableCellNumber(nextY) : row.y,
+            xNum: nextX,
+            yNum: nextY,
+            label: patch.label !== undefined ? patch.label : row.label,
+            source:
+              (xMoved || yMoved) && row.source === 'generated'
+                ? ('generated-edited' as const)
+                : row.source,
+          };
+        });
+        const nextTable = { ...prevTable, rows: nextRows };
+        const nextTablePoints = prevTablePoints.map((p) => (p.id === pointId ? next : p));
+        const cmd = createUpdateDataTableCommand(pageId, label, prevTable, nextTable, {
+          prevTablePoints,
+          nextTablePoints,
+        });
+        get().executeNotebookCommand(cmd);
+        return;
+      }
+      const cmd = createUpdatePointCommand(pageId, pointId, label, existing, next);
+      get().executeNotebookCommand(cmd);
+    },
+
+    deletePlottedPoint: (pageId, pointId) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const index = graphPage.objects.findIndex(
+        (obj) => obj.id === pointId && obj.kind === 'point',
+      );
+      if (index < 0) return;
+      const existing = graphPage.objects[index];
+      if (existing.kind !== 'point') return;
+      const cmd = createDeletePointCommand(pageId, existing, index);
+      get().executeNotebookCommand(cmd);
+      if (get().selectedPointId === pointId) {
+        set({ selectedPointId: null });
+      }
+    },
+
+    clearPlottedPoints: (pageId) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const points = graphPage.objects.filter(
+        (obj): obj is PlottedPointObject => obj.kind === 'point',
+      );
+      if (points.length === 0) return;
+      const cmd = createClearPointsCommand(pageId, points);
+      get().executeNotebookCommand(cmd);
+      set({ selectedPointId: null });
+    },
+
+    updateInkSettings: (patch) => {
+      set((state) => {
+        const nextInk: InkToolSettings = {
+          ...state.inkSettings,
+          ...patch,
+        };
+        persistPrefs({ ...state, inkSettings: nextInk });
+        return { inkSettings: nextInk };
+      });
+    },
+
+    addInkStroke: (pageId, stroke) => {
+      const page = get().notebook.pages.find((p) => p.id === pageId);
+      if (!page || stroke.points.length === 0) return;
+      const cmd = createAddInkStrokeCommand(pageId, stroke);
+      get().executeNotebookCommand(cmd);
+    },
+
+    replacePageInkStrokes: (pageId, label, nextStrokes) => {
+      const page = get().notebook.pages.find((p) => p.id === pageId);
+      if (!page) return;
+      const prevStrokes = page.objects.filter(
+        (obj): obj is InkStrokeObject => obj.kind === 'stroke',
+      );
+      const cmd = createReplacePageStrokesCommand(pageId, label, prevStrokes, nextStrokes);
+      get().executeNotebookCommand(cmd);
+    },
+
+    clearPageInkStrokes: (pageId) => {
+      const page = get().notebook.pages.find((p) => p.id === pageId);
+      if (!page) return;
+      const prevStrokes = page.objects.filter(
+        (obj): obj is InkStrokeObject => obj.kind === 'stroke',
+      );
+      if (prevStrokes.length === 0) return;
+      const cmd = createReplacePageStrokesCommand(
+        pageId,
+        'Clear handwriting on page',
+        prevStrokes,
+        [],
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    setSelectionMode: (mode) => set({ selectionMode: mode }),
+    setSelectedObjectIds: (ids) => set({ selectedObjectIds: ids }),
+    clearSelection: () => set({ selectedObjectIds: [], editingTextId: null }),
+    setEditingTextId: (id) => set({ editingTextId: id }),
+
+    updateShapeSettings: (patch) =>
+      set((state) => ({
+        shapeSettings: {
+          ...state.shapeSettings,
+          ...patch,
+        },
+      })),
+
+    setActiveMathsTool: (tool) => set({ activeMathsTool: tool }),
+
+    toggleInstrument: (kind) =>
+      set((state) => ({
+        instruments: {
+          ...state.instruments,
+          [kind]: {
+            ...state.instruments[kind],
+            visible: !state.instruments[kind].visible,
+          },
+        },
+      })),
+
+    updateRulerInstrument: (patch) =>
+      set((state) => ({
+        instruments: {
+          ...state.instruments,
+          ruler: { ...state.instruments.ruler, ...patch },
+        },
+      })),
+
+    updateProtractorInstrument: (patch) =>
+      set((state) => ({
+        instruments: {
+          ...state.instruments,
+          protractor: { ...state.instruments.protractor, ...patch },
+        },
+      })),
+
+    updateCompassInstrument: (patch) =>
+      set((state) => ({
+        instruments: {
+          ...state.instruments,
+          compass: { ...state.instruments.compass, ...patch },
+        },
+      })),
+
+    addPageObjects: (pageId, label, objects) => {
+      const page = get().notebook.pages.find((p) => p.id === pageId);
+      if (!page || objects.length === 0) return;
+      const cmd = createAddPageObjectsCommand(pageId, label, objects);
+      get().executeNotebookCommand(cmd);
+    },
+
+    updatePageObjects: (pageId, label, prevObjects, nextObjects) => {
+      if (nextObjects.length === 0) return;
+      const baseCmd = createUpdatePageObjectsCommand(pageId, label, prevObjects, nextObjects);
+      const graphPage = getGraphPage(get().notebook, pageId);
+      const movedTablePts = nextObjects.filter(
+        (o): o is PlottedPointObject => o.kind === 'point' && Boolean(o.tableRowId),
+      );
+      if (graphPage && movedTablePts.length > 0 && graphPage.dataTable) {
+        const prevTable = graphPage.dataTable;
+        const ptByRowId = new Map(movedTablePts.map((p) => [p.tableRowId!, p]));
+        const nextTable: DataTableState = {
+          ...prevTable,
+          rows: prevTable.rows.map((row) => {
+            const mp = ptByRowId.get(row.id);
+            if (!mp) return row;
+            const changed = row.xNum !== mp.x || row.yNum !== mp.y;
+            return {
+              ...row,
+              x: formatTableCellNumber(mp.x),
+              y: formatTableCellNumber(mp.y),
+              xNum: mp.x,
+              yNum: mp.y,
+              label: mp.label,
+              source: changed && row.source === 'generated' ? 'generated-edited' : row.source,
+            };
+          }),
+        };
+        const tblCmd = createUpdateDataTableCommand(pageId, label, prevTable, nextTable);
+        get().executeNotebookCommand({
+          id: baseCmd.id,
+          label,
+          timestamp: baseCmd.timestamp,
+          execute: (nb) => tblCmd.execute(baseCmd.execute(nb)),
+          undo: (nb) => baseCmd.undo(tblCmd.undo(nb)),
+        });
+        return;
+      }
+      get().executeNotebookCommand(baseCmd);
+    },
+
+    deletePageObjects: (pageId, label, targetIds) => {
+      const page = get().notebook.pages.find((p) => p.id === pageId);
+      if (!page || targetIds.length === 0) return;
+      const cmd = createDeletePageObjectsCommand(pageId, label, page.objects, targetIds);
+      const removed = new Set(targetIds);
+      get().executeNotebookCommand(cmd);
+      set((s) => ({
+        selectedObjectIds: s.selectedObjectIds.filter((id) => !removed.has(id)),
+        editingTextId: s.editingTextId && removed.has(s.editingTextId) ? null : s.editingTextId,
+      }));
+    },
+
+    duplicateSelectedObjects: (pageId) => {
+      const state = get();
+      if (state.selectedObjectIds.length === 0) return;
+      const idSet = new Set(state.selectedObjectIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
+      if (!targetPage) return;
+
+      const sourceObjs = targetPage.objects.filter((o) => idSet.has(o.id));
+      if (sourceObjs.length === 0) return;
+
+      const graphCfg = targetPage.kind === 'graph' ? targetPage.config : undefined;
+      const groupMap = new Map<string, string>();
+      const clones: PageObject[] = sourceObjs.map((obj, idx) => {
+        const cloned = clonePageObject(obj);
+        const shifted = translateObjectMm(cloned, 6, 6, graphCfg);
+        let nextGroupId = obj.groupId;
+        if (obj.groupId) {
+          if (!groupMap.has(obj.groupId)) {
+            groupMap.set(
+              obj.groupId,
+              `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            );
+          }
+          nextGroupId = groupMap.get(obj.groupId);
+        }
+        return {
+          ...shifted,
+          id: `obj-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          zIndex: targetPage.objects.length + idx + 1,
+          createdAt: new Date().toISOString(),
+          groupId: nextGroupId,
+        };
+      });
+
+      const cmd = createAddPageObjectsCommand(targetPage.id, 'Duplicate selection', clones);
+      get().executeNotebookCommand(cmd);
+      set({ selectedObjectIds: clones.map((c) => c.id) });
+    },
+
+    copySelectedObjects: () => {
+      const state = get();
+      if (state.selectedObjectIds.length === 0) return;
+      const idSet = new Set(state.selectedObjectIds);
+      const collected: PageObject[] = [];
+      for (const page of state.notebook.pages) {
+        for (const obj of page.objects) {
+          if (idSet.has(obj.id)) {
+            collected.push(clonePageObject(obj));
+          }
+        }
+      }
+      if (collected.length > 0) {
+        set({ clipboardObjects: collected });
+      }
+    },
+
+    pasteClipboardObjects: (targetPageId) => {
+      const state = get();
+      if (state.clipboardObjects.length === 0) return;
+      const targetPage = targetPageId
+        ? state.notebook.pages.find((p) => p.id === targetPageId)
+        : state.notebook.pages.find(
+            (p) => p.kind === (state.activePageKind === 'writing' ? 'ruled' : 'graph'),
+          );
+      if (!targetPage) return;
+
+      const graphCfg = targetPage.kind === 'graph' ? targetPage.config : undefined;
+      const groupMap = new Map<string, string>();
+      const pasted: PageObject[] = state.clipboardObjects.map((obj, idx) => {
+        let copy = clonePageObject(obj);
+        // Convert graph-anchored objects to paper-anchored if pasted onto a ruled page
+        if (targetPage.kind === 'ruled' && (copy.kind === 'shape' || copy.kind === 'text')) {
+          if (copy.anchorSpace === 'graph') {
+            const sourceGraph = state.notebook.pages.find((p) => p.kind === 'graph');
+            if (sourceGraph && sourceGraph.kind === 'graph') {
+              copy = convertObjectAnchorSpace(copy, 'paper', sourceGraph.config);
+            } else {
+              copy = { ...copy, anchorSpace: 'paper' };
+            }
+          }
+        }
+        if (targetPage.kind === 'ruled' && copy.kind === 'point') {
+          const sourceGraph = state.notebook.pages.find((p) => p.kind === 'graph');
+          const ptMm =
+            sourceGraph && sourceGraph.kind === 'graph'
+              ? anchorToPageMm({ x: copy.x, y: copy.y }, 'graph', sourceGraph.config)
+              : { xMm: 40, yMm: 40 };
+          copy = {
+            id: copy.id,
+            kind: 'shape',
+            zIndex: copy.zIndex,
+            createdAt: copy.createdAt,
+            shapeType: 'circle',
+            anchorSpace: 'paper',
+            points: [{ x: ptMm.xMm, y: ptMm.yMm }],
+            rx: 2,
+            ry: 2,
+            strokeColor: copy.color,
+            strokeWidthMm: 0.5,
+            dashStyle: 'solid',
+            fillColor: copy.color,
+            fillGradient: null,
+            opacity: 1,
+          };
+        }
+        const shifted = translateObjectMm(copy, 8, 8, graphCfg);
+        let nextGroupId = obj.groupId;
+        if (obj.groupId) {
+          if (!groupMap.has(obj.groupId)) {
+            groupMap.set(
+              obj.groupId,
+              `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            );
+          }
+          nextGroupId = groupMap.get(obj.groupId);
+        }
+        return {
+          ...shifted,
+          id: `obj-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          zIndex: targetPage.objects.length + idx + 1,
+          createdAt: new Date().toISOString(),
+          groupId: nextGroupId,
+        };
+      });
+
+      const cmd = createAddPageObjectsCommand(targetPage.id, 'Paste selection', pasted);
+      get().executeNotebookCommand(cmd);
+      set({ selectedObjectIds: pasted.map((p) => p.id) });
+    },
+
+    groupSelectedObjects: (pageId) => {
+      const state = get();
+      if (state.selectedObjectIds.length < 2) return;
+      const idSet = new Set(state.selectedObjectIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
+      if (!targetPage) return;
+
+      const prevObjs = targetPage.objects.filter((o) => idSet.has(o.id));
+      if (prevObjs.length < 2) return;
+      const newGroupId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextObjs = prevObjs.map((o) => ({ ...clonePageObject(o), groupId: newGroupId }));
+      const cmd = createUpdatePageObjectsCommand(
+        targetPage.id,
+        'Group objects',
+        prevObjs,
+        nextObjs,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    ungroupSelectedObjects: (pageId) => {
+      const state = get();
+      if (state.selectedObjectIds.length === 0) return;
+      const idSet = new Set(state.selectedObjectIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
+      if (!targetPage) return;
+
+      const prevObjs = targetPage.objects.filter((o) => idSet.has(o.id) && o.groupId);
+      if (prevObjs.length === 0) return;
+      const nextObjs = prevObjs.map((o) => ({ ...clonePageObject(o), groupId: undefined }));
+      const cmd = createUpdatePageObjectsCommand(
+        targetPage.id,
+        'Ungroup objects',
+        prevObjs,
+        nextObjs,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    convertSelectedAnchorSpace: (targetSpace, pageId) => {
+      const state = get();
+      if (state.selectedObjectIds.length === 0) return;
+      const idSet = new Set(state.selectedObjectIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
+      if (!targetPage || targetPage.kind !== 'graph') return;
+
+      const prevObjs = targetPage.objects.filter(
+        (o) =>
+          idSet.has(o.id) &&
+          (o.kind === 'shape' || o.kind === 'text') &&
+          o.anchorSpace !== targetSpace,
+      );
+      if (prevObjs.length === 0) return;
+
+      const nextObjs = prevObjs.map((o) =>
+        convertObjectAnchorSpace(o, targetSpace, targetPage.config),
+      );
+      const cmd = createUpdatePageObjectsCommand(
+        targetPage.id,
+        `Anchor selection to ${targetSpace === 'graph' ? 'Graph' : 'Paper'}`,
+        prevObjs,
+        nextObjs,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    reorderSelectedObjects: (direction, pageId) => {
+      const state = get();
+      if (state.selectedObjectIds.length === 0) return;
+      const idSet = new Set(state.selectedObjectIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
+      if (!targetPage) return;
+
+      const prevOrder = targetPage.objects.map((o) => o.id);
+      const selected = prevOrder.filter((id) => idSet.has(id));
+      const rest = prevOrder.filter((id) => !idSet.has(id));
+      const nextOrder = direction === 'forward' ? [...rest, ...selected] : [...selected, ...rest];
+
+      if (prevOrder.every((id, i) => id === nextOrder[i])) return;
+      const cmd = createReorderPageObjectsCommand(
+        targetPage.id,
+        direction === 'forward' ? 'Bring forward' : 'Send backward',
+        prevOrder,
+        nextOrder,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    setDataDrawerOpen: (open) => set({ dataDrawerOpen: open }),
+    setDataDrawerTab: (tab) => set({ dataDrawerTab: tab, dataDrawerOpen: true, dataDrawerCollapsed: false }),
+    setDataDrawerMode: (mode) => set({ dataDrawerMode: mode }),
+    setDataDrawerCollapsed: (collapsed) => set({ dataDrawerCollapsed: collapsed }),
+    setDataDrawerFloatingPos: (pos) => set({ dataDrawerFloatingPos: pos }),
+
+    openScaleLabWithRange: (range) =>
+      set({
+        scaleLabPrefillRange: range,
+        activeModal: 'scale-lab',
+      }),
+    clearScaleLabPrefillRange: () => set({ scaleLabPrefillRange: null }),
+
+    addEquation: (pageId, input) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return null;
+      const eqCount = graphPage.objects.filter((o) => o.kind === 'equation').length;
+      const styleSlot = EQUATION_PALETTE[eqCount % EQUATION_PALETTE.length];
+      const eq: EquationObject = {
+        id: `eq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'equation',
+        zIndex: graphPage.objects.length + 1,
+        createdAt: new Date().toISOString(),
+        expression: input.expression,
+        label: input.label ?? '',
+        color: input.color ?? styleSlot.color,
+        lineStyle: input.lineStyle ?? styleSlot.lineStyle,
+        visible: input.visible ?? true,
+        angleUnit: input.angleUnit ?? 'deg',
+        showLegend: input.showLegend ?? true,
+      };
+      const cmd = createAddEquationCommand(pageId, eq);
+      get().executeNotebookCommand(cmd);
+      return eq;
+    },
+
+    updateEquation: (pageId, equationId, patch, label = 'Update equation') => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const existing = graphPage.objects.find(
+        (o): o is EquationObject => o.id === equationId && o.kind === 'equation',
+      );
+      if (!existing) return;
+      const next: EquationObject = { ...existing, ...patch };
+      const cmd = createUpdateEquationCommand(pageId, equationId, label, existing, next);
+      get().executeNotebookCommand(cmd);
+    },
+
+    deleteEquation: (pageId, equationId) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const idx = graphPage.objects.findIndex(
+        (o) => o.id === equationId && o.kind === 'equation',
+      );
+      if (idx < 0) return;
+      const existing = graphPage.objects[idx];
+      if (existing.kind !== 'equation') return;
+      const cmd = createDeleteEquationCommand(pageId, existing, idx);
+      get().executeNotebookCommand(cmd);
+    },
+
+    updateDataTable: (pageId, label, updater, forceSyncPoints = false) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const prevTable = graphPage.dataTable ?? createDefaultDataTableState();
+      const nextTable = updater(prevTable);
+      const shouldSync = nextTable.autoPlot || forceSyncPoints;
+
+      const prevTablePoints = graphPage.objects.filter(
+        (o): o is PlottedPointObject => o.kind === 'point' && Boolean(o.tableRowId),
+      );
+      const nextTablePoints = shouldSync
+        ? buildSyncedTablePlottedPoints(
+            nextTable.rows,
+            prevTablePoints,
+            nextTable.joinColor || EQUATION_PALETTE[0].color,
+            graphPage.objects.length + 1,
+          )
+        : undefined;
+
+      const cmd = createUpdateDataTableCommand(
+        pageId,
+        label,
+        prevTable,
+        nextTable,
+        nextTablePoints !== undefined
+          ? { prevTablePoints, nextTablePoints }
+          : undefined,
+      );
+      get().executeNotebookCommand(cmd);
+
+      const selRowId = get().selectedTableRowId;
+      if (selRowId && !nextTable.rows.some((r) => r.id === selRowId)) {
+        set({ selectedTableRowId: null });
+      }
+    },
+
+    plotTablePointsNow: (pageId) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const prevTable = graphPage.dataTable ?? createDefaultDataTableState();
+      const prevTablePoints = graphPage.objects.filter(
+        (o): o is PlottedPointObject => o.kind === 'point' && Boolean(o.tableRowId),
+      );
+      const nextTablePoints = buildSyncedTablePlottedPoints(
+        prevTable.rows,
+        prevTablePoints,
+        prevTable.joinColor || EQUATION_PALETTE[0].color,
+        graphPage.objects.length + 1,
+      );
+      const cmd = createUpdateDataTableCommand(
+        pageId,
+        'Plot table points',
+        prevTable,
+        prevTable,
+        { prevTablePoints, nextTablePoints },
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    selectTableRow: (pageId, rowId) => {
+      if (!rowId) {
+        set({ selectedTableRowId: null, selectedPointId: null, selectedObjectIds: [] });
+        return;
+      }
+      const graphPage = getGraphPage(get().notebook, pageId);
+      const matchPt =
+        graphPage?.objects.find(
+          (o): o is PlottedPointObject => o.kind === 'point' && o.tableRowId === rowId,
+        ) ?? null;
+      set({
+        selectedTableRowId: rowId,
+        selectedPointId: matchPt ? matchPt.id : null,
+        selectedObjectIds: matchPt ? [matchPt.id] : [],
+      });
+    },
+
+    executeSelfTests: () => {
+      const result = runSelfTests();
+      set({ selfTestResult: result });
+    },
+  };
+});
