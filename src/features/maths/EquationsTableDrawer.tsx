@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   ChevronLeft,
   ChevronRight,
   GripVertical,
@@ -8,14 +9,17 @@ import {
   Move,
   PanelRight,
   Sigma,
+  SlidersHorizontal,
   Table2,
   X,
 } from 'lucide-react';
 import { resolveThemePalette } from '../../core/themes';
 import { clampFloatingDockPosition } from '../../core/workspace';
 import { useAppStore } from '../../state/useAppStore';
+import { AnalysisPanel } from './AnalysisPanel';
 import { DataTablePanel } from './DataTablePanel';
 import { EquationsPanel } from './EquationsPanel';
+import { TransformLabPanel } from './TransformLabPanel';
 
 export function EquationsTableDrawer() {
   const notebook = useAppStore((s) => s.notebook);
@@ -171,6 +175,34 @@ export function EquationsTableDrawer() {
       >
         <Table2 className="h-4 w-4" aria-hidden="true" />
       </button>
+      <button
+        type="button"
+        onClick={() => setDataDrawerTab('analysis')}
+        aria-label="Open Graph analysis tab"
+        title="Graph analysis"
+        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded border"
+        style={{
+          backgroundColor: palette.surfaceAltBg,
+          borderColor: palette.borderColor,
+          color: palette.textPrimary,
+        }}
+      >
+        <Activity className="h-4 w-4" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        onClick={() => setDataDrawerTab('transform')}
+        aria-label="Open Transformation laboratory tab"
+        title="Transformations"
+        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded border"
+        style={{
+          backgroundColor: palette.surfaceAltBg,
+          borderColor: palette.borderColor,
+          color: palette.textPrimary,
+        }}
+      >
+        <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+      </button>
     </div>
   ) : (
     <aside
@@ -202,7 +234,13 @@ export function EquationsTableDrawer() {
             <GripVertical className="h-4 w-4 shrink-0" style={{ color: palette.textMuted }} aria-hidden="true" />
           )}
           <span className="text-sm font-bold">
-            {dataDrawerTab === 'equations' ? 'Equations' : 'Data table'}
+            {dataDrawerTab === 'equations'
+              ? 'Equations'
+              : dataDrawerTab === 'table'
+                ? 'Data table'
+                : dataDrawerTab === 'analysis'
+                  ? 'Graph analysis'
+                  : 'Transformation lab'}
           </span>
         </div>
 
@@ -253,8 +291,8 @@ export function EquationsTableDrawer() {
       {/* Mode tabs */}
       <div
         role="tablist"
-        aria-label="Equations and table tabs"
-        className="grid grid-cols-2 gap-1 border-b p-2"
+        aria-label="Equations, table, analysis and transformations tabs"
+        className="grid grid-cols-4 gap-1 border-b p-2"
         style={{
           backgroundColor: palette.surfaceAltBg,
           borderColor: palette.borderColor,
@@ -265,7 +303,7 @@ export function EquationsTableDrawer() {
           role="tab"
           aria-selected={dataDrawerTab === 'equations'}
           onClick={() => setDataDrawerTab('equations')}
-          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded border text-xs font-bold"
+          className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded border px-1 text-[11px] font-bold"
           style={
             dataDrawerTab === 'equations'
               ? {
@@ -280,8 +318,8 @@ export function EquationsTableDrawer() {
                 }
           }
         >
-          <Sigma className="h-4 w-4" aria-hidden="true" />
-          Equations
+          <Sigma className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          Eqns
         </button>
 
         <button
@@ -289,7 +327,7 @@ export function EquationsTableDrawer() {
           role="tab"
           aria-selected={dataDrawerTab === 'table'}
           onClick={() => setDataDrawerTab('table')}
-          className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded border text-xs font-bold"
+          className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded border px-1 text-[11px] font-bold"
           style={
             dataDrawerTab === 'table'
               ? {
@@ -304,8 +342,56 @@ export function EquationsTableDrawer() {
                 }
           }
         >
-          <Table2 className="h-4 w-4" aria-hidden="true" />
-          Data table
+          <Table2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          Table
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={dataDrawerTab === 'analysis'}
+          onClick={() => setDataDrawerTab('analysis')}
+          className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded border px-1 text-[11px] font-bold"
+          style={
+            dataDrawerTab === 'analysis'
+              ? {
+                  backgroundColor: palette.accent,
+                  borderColor: palette.accent,
+                  color: palette.accentContrast,
+                }
+              : {
+                  backgroundColor: palette.surfaceBg,
+                  borderColor: palette.borderColor,
+                  color: palette.textPrimary,
+                }
+          }
+        >
+          <Activity className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          Analyse
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={dataDrawerTab === 'transform'}
+          onClick={() => setDataDrawerTab('transform')}
+          className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded border px-1 text-[11px] font-bold"
+          style={
+            dataDrawerTab === 'transform'
+              ? {
+                  backgroundColor: palette.accent,
+                  borderColor: palette.accent,
+                  color: palette.accentContrast,
+                }
+              : {
+                  backgroundColor: palette.surfaceBg,
+                  borderColor: palette.borderColor,
+                  color: palette.textPrimary,
+                }
+          }
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          Transform
         </button>
       </div>
 
@@ -317,8 +403,12 @@ export function EquationsTableDrawer() {
             palette={palette}
             onGenerateTableForEquation={handleGenerateTableForEquation}
           />
-        ) : (
+        ) : dataDrawerTab === 'table' ? (
           <DataTablePanel graphPage={graphPage} palette={palette} />
+        ) : dataDrawerTab === 'analysis' ? (
+          <AnalysisPanel graphPage={graphPage} palette={palette} />
+        ) : (
+          <TransformLabPanel graphPage={graphPage} palette={palette} />
         )}
       </div>
     </aside>

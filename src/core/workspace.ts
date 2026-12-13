@@ -1,4 +1,11 @@
-export type ViewMode = 'split' | 'graph-only' | 'writing-only';
+export type ViewMode = 'split' | 'graph-only' | 'writing-only' | 'graph-and-solver';
+
+export type ReferenceLayoutMode =
+  | 'pdf-left'
+  | 'pdf-above'
+  | 'pdf-both-pages'
+  | 'pdf-only'
+  | 'pdf-annotate';
 
 export type DockPosition = 'left' | 'right' | 'top' | 'bottom' | 'floating';
 export type DockOrientation = 'horizontal' | 'vertical';
@@ -14,7 +21,10 @@ export type ActiveTool =
   | 'line'
   | 'shape'
   | 'text'
-  | 'maths-tool';
+  | 'maths-tool'
+  | 'trace'
+  | 'gradient'
+  | 'tangent';
 
 export interface DockRectSize {
   width: number;
@@ -47,7 +57,11 @@ export interface WorkspaceLayoutConfig {
     graph: boolean;
     writing: boolean;
   };
-  mobileActiveTab: 'graph' | 'writing';
+  mobileActiveTab: 'graph' | 'writing' | 'solver' | 'reference';
+  referenceOpen?: boolean;
+  referenceLayout?: ReferenceLayoutMode;
+  referenceBookletFocus?: 'graph' | 'writing';
+  referenceSplitPct?: number;
 }
 
 export function createDefaultDockConfig(): DockConfig {
@@ -73,6 +87,10 @@ export function createDefaultWorkspaceLayout(): WorkspaceLayoutConfig {
       writing: false,
     },
     mobileActiveTab: 'graph',
+    referenceOpen: false,
+    referenceLayout: 'pdf-left',
+    referenceBookletFocus: 'graph',
+    referenceSplitPct: 45,
   };
 }
 

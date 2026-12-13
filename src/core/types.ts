@@ -188,6 +188,19 @@ export interface TextObject extends PageObjectBase {
   opacity: number;
 }
 
+export type InequalityShadeMode = 'required' | 'unwanted';
+
+export type GraphFamilyId =
+  | 'reciprocal'
+  | 'exponential'
+  | 'logarithmic'
+  | 'trigonometric'
+  | 'circle'
+  | 'polynomial'
+  | 'piecewise'
+  | 'parametric'
+  | 'inequality';
+
 export interface EquationObject extends PageObjectBase {
   kind: 'equation';
   groupId?: string;
@@ -198,6 +211,7 @@ export interface EquationObject extends PageObjectBase {
   visible: boolean;
   angleUnit: AngleUnit;
   showLegend: boolean;
+  inequalityShadeMode?: InequalityShadeMode;
 }
 
 export type TableRowSource = 'manual' | 'generated' | 'generated-edited';
@@ -318,3 +332,137 @@ export interface Notebook {
   updatedAt: string;
   pages: BookletPage[];
 }
+
+// Day 11: PDF and Reference Workspace types (all coordinates stored in canonical PDF page points, tied to pageNumber)
+
+export type PdfRotationDeg = 0 | 90 | 180 | 270;
+export type PdfFitMode = 'custom' | 'fit-page' | 'fit-width';
+
+export type PdfAnnotationTool =
+  | 'select'
+  | 'text-select'
+  | 'lasso'
+  | 'pen'
+  | 'pencil'
+  | 'highlighter'
+  | 'text'
+  | 'line'
+  | 'arrow'
+  | 'shape'
+  | 'comment'
+  | 'sticky-note'
+  | 'eraser';
+
+export type PdfShapeSubKind = 'rectangle' | 'ellipse' | 'triangle';
+
+export interface PdfPoint {
+  x: number;
+  y: number;
+  pressure?: number;
+}
+
+export interface PdfAnnotationBase {
+  id: string;
+  pageNumber: number; // 1-indexed PDF page number (1 for single image)
+  zIndex: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PdfStrokeAnnotation extends PdfAnnotationBase {
+  kind: 'pen' | 'pencil' | 'highlighter';
+  points: PdfPoint[];
+  color: string;
+  widthPt: number;
+  opacity: number;
+}
+
+export interface PdfLineAnnotation extends PdfAnnotationBase {
+  kind: 'line' | 'arrow';
+  start: PdfPoint;
+  end: PdfPoint;
+  color: string;
+  widthPt: number;
+  opacity: number;
+}
+
+export interface PdfShapeAnnotation extends PdfAnnotationBase {
+  kind: 'shape';
+  shapeType: PdfShapeSubKind;
+  x: number; // canonical PDF minX
+  y: number; // canonical PDF minY
+  width: number; // canonical PDF deltaX >= 0
+  height: number; // canonical PDF deltaY >= 0
+  color: string;
+  fillColor: string | null;
+  widthPt: number;
+  opacity: number;
+  originRotDeg: PdfRotationDeg;
+}
+
+export interface PdfTextAnnotation extends PdfAnnotationBase {
+  kind: 'text';
+  x: number; // canonical PDF point corresponding to top-left at originRotDeg
+  y: number;
+  widthPt: number;
+  text: string;
+  fontSizePt: number;
+  color: string;
+  backgroundColor: string | null;
+  originRotDeg: PdfRotationDeg;
+}
+
+export interface PdfStickyNoteAnnotation extends PdfAnnotationBase {
+  kind: 'sticky-note';
+  x: number; // canonical PDF point corresponding to top-left at originRotDeg
+  y: number;
+  text: string;
+  color: string;
+  expanded: boolean;
+  originRotDeg: PdfRotationDeg;
+}
+
+export interface PdfCommentAnnotation extends PdfAnnotationBase {
+  kind: 'comment';
+  x: number; // canonical PDF point for anchor pin
+  y: number;
+  numberLabel: number;
+  author: string;
+  text: string;
+  resolved: boolean;
+  color: string;
+  originRotDeg: PdfRotationDeg;
+}
+
+export type PdfAnnotation =
+  | PdfStrokeAnnotation
+  | PdfLineAnnotation
+  | PdfShapeAnnotation
+  | PdfTextAnnotation
+  | PdfStickyNoteAnnotation
+  | PdfCommentAnnotation;
+
+export interface PdfPageMetadata {
+  pageNumber: number;
+  viewBox: [number, number, number, number]; // [xMin, yMin, xMax, yMax]
+  inherentRotation: PdfRotationDeg;
+}
+
+export interface ReferenceDocumentRecord {
+  schemaVersion: number;
+  id: string;
+  sourceKind: 'pdf' | 'image';
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  pageCount: number;
+  currentPage: number;
+  zoom: number;
+  fitMode: PdfFitMode;
+  userRotation: PdfRotationDeg;
+  imageWidthPx?: number;
+  imageHeightPx?: number;
+  annotations: PdfAnnotation[];
+  updatedAt: string;
+}
+

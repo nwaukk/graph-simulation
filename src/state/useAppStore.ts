@@ -60,11 +60,15 @@ import {
 } from '../core/scalesAndAxes';
 import { runSelfTests, type SelfTestSuiteResult } from '../core/selfTest';
 import {
+  clearPrimaryReferenceDocument,
   createDefaultWorkspacePreferences,
   loadPrimaryNotebook,
+  loadPrimaryReferenceDocument,
   loadWorkspacePreferences,
   resetPrimaryNotebook,
   saveNotebook,
+  saveReferenceBinaryFile,
+  saveReferenceDocRecord,
   saveWorkspacePreferences,
   type WorkspacePreferences,
 } from '../core/storage';
@@ -90,19 +94,29 @@ import {
   type EquationObject,
   type GraphPage,
   type GridSettings,
+  type InequalityShadeMode,
   type InkStrokeObject,
   type InkToolSettings,
   type MathsToolKind,
   type Notebook,
   type PageObject,
+  type PdfAnnotation,
+  type PdfAnnotationTool,
+  type PdfFitMode,
+  type PdfRotationDeg,
+  type PdfShapeSubKind,
   type PlottedPointObject,
   type PointMarkerStyle,
+  type ReferenceDocumentRecord,
   type RuledPage,
   type RuledPageConfig,
   type SelectionMode,
   type ShapeKind,
   type StrokeDashStyle,
+  SCHEMA_VERSION,
 } from '../core/types';
+import type { PdfLoadErrorInfo } from '../core/pdfErrorMessages';
+import { normalizePdfRotation } from '../core/pdfCoordinates';
 import {
   createDefaultDockConfig,
   createDefaultWorkspaceLayout,
@@ -112,9 +126,12 @@ import {
   type DockOrientation,
   type DockPosition,
   type DockToolGroupId,
+  type ReferenceLayoutMode,
   type ViewMode,
   type WorkspaceLayoutConfig,
 } from '../core/workspace';
+import { normaliseEquationInput, parseEquation } from '../core/equations';
+import { buildTransformedEquationText } from '../core/transformations';
 
 export interface ShapeToolSettings {
   shapeType: ShapeKind;
@@ -206,9 +223,9 @@ interface AppState {
     compass: CompassInstrumentState;
   };
 
-  // Day 7: Equations, Data Table Drawer & Two-Way Selection
+  // Day 7 / 10: Equations, Data Table, Analysis & Transformation Drawer
   dataDrawerOpen: boolean;
-  dataDrawerTab: 'equations' | 'table';
+  dataDrawerTab: 'equations' | 'table' | 'analysis' | 'transform';
   dataDrawerMode: 'docked' | 'floating';
   dataDrawerCollapsed: boolean;
   dataDrawerFloatingPos: { x: number; y: number };
@@ -219,6 +236,66 @@ interface AppState {
     yMin: number;
     yMax: number;
   } | null;
+
+  // Day 10: Transformation Laboratory
+  transformationLab: {
+    activePreview: boolean;
+    baseExpression: string;
+    angleUnit: AngleUnit;
+    a: number;
+    h: number;
+    k: number;
+  };
+
+  // Day 8: Graph Analysis, Trace, Gradient Triangle & Tangent/Normal
+  selectedAnalysisEquationId: string | null;
+  showAnalysisMarkersOnGraph: boolean;
+  analysisHiddenItems: Record<string, Record<string, boolean>>;
+  traceState: {
+    equationId: string | null;
+    x: number | null;
+    y: number | null;
+    pinned: boolean;
+  };
+  gradientToolState: {
+    p1: { x: number; y: number } | null;
+    p2: { x: number; y: number } | null;
+    snapMode: 'curve-or-grid' | 'grid' | 'free';
+    visible: boolean;
+    equationId: string | null;
+  };
+  tangentToolState: {
+    equationId: string | null;
+    x: number | null;
+    showTangent: boolean;
+    showNormal: boolean;
+  };
+
+  // Day 9: Simultaneous Equations & Solver
+  showIntersectionsOnGraph: boolean;
+  solverOverlay: {
+    points: Array<{ x: number; y: number; label?: string }>;
+    horizontalTargetY: number | null;
+  };
+
+  // Day 11: Reference PDF & Image Workspace
+  referenceDoc: ReferenceDocumentRecord | null;
+  referenceBytes: Uint8Array | null;
+  referenceWarning: string | null;
+  referenceError: PdfLoadErrorInfo | null;
+  referenceUndoStack: PdfAnnotation[][];
+  referenceRedoStack: PdfAnnotation[][];
+  lastEditDomain: 'booklet' | 'reference';
+  pdfTool: PdfAnnotationTool;
+  pdfShapeType: PdfShapeSubKind;
+  pdfStrokeColor: string;
+  pdfHighlighterColor: string;
+  pdfStickyColor: string;
+  pdfStrokeWidthPt: number;
+  pdfFontSizePt: number;
+  pdfSelectedAnnotationIds: string[];
+  pdfActiveCommentId: string | null;
+  pdfEditingAnnotationId: string | null;
 
   activeModal: ActivePanel;
   selfTestResult: SelfTestSuiteResult | null;
@@ -243,8 +320,12 @@ interface AppState {
   setViewMode: (mode: ViewMode) => void;
   setSplitSizes: (graphPct: number, writingPct: number) => void;
   setPanelHidden: (panel: PanelId, hidden: boolean) => void;
-  setMobileActiveTab: (tab: PanelId) => void;
+  setMobileActiveTab: (tab: 'graph' | 'writing' | 'solver' | 'reference') => void;
   resetWorkspaceLayout: () => void;
+  setReferenceOpen: (open: boolean) => void;
+  setReferenceLayout: (layoutMode: ReferenceLayoutMode) => void;
+  setReferenceBookletFocus: (focus: 'graph' | 'writing') => void;
+  setReferenceSplitPct: (pct: number) => void;
 
   // Viewport zoom & pan actions
   registerPanelViewportSize: (panel: PanelId, width: number, height: number) => void;
@@ -368,9 +449,9 @@ interface AppState {
   convertSelectedAnchorSpace: (targetSpace: AnchorSpace, pageId?: string) => void;
   reorderSelectedObjects: (direction: 'forward' | 'backward', pageId?: string) => void;
 
-  // Day 7: Equations, Data Table & Two-Way Selection
+  // Day 7 / 10: Equations, Data Table & Transformation Lab
   setDataDrawerOpen: (open: boolean) => void;
-  setDataDrawerTab: (tab: 'equations' | 'table') => void;
+  setDataDrawerTab: (tab: 'equations' | 'table' | 'analysis' | 'transform') => void;
   setDataDrawerMode: (mode: 'docked' | 'floating') => void;
   setDataDrawerCollapsed: (collapsed: boolean) => void;
   setDataDrawerFloatingPos: (pos: { x: number; y: number }) => void;
@@ -391,6 +472,7 @@ interface AppState {
       angleUnit?: AngleUnit;
       visible?: boolean;
       showLegend?: boolean;
+      inequalityShadeMode?: InequalityShadeMode;
     },
   ) => EquationObject | null;
   updateEquation: (
@@ -399,6 +481,18 @@ interface AppState {
     patch: Partial<Omit<EquationObject, 'id' | 'kind' | 'createdAt'>>,
     label?: string,
   ) => void;
+  setTransformationLab: (
+    patch: Partial<{
+      activePreview: boolean;
+      baseExpression: string;
+      angleUnit: AngleUnit;
+      a: number;
+      h: number;
+      k: number;
+    }>,
+  ) => void;
+  resetTransformationLab: () => void;
+  commitTransformationToGraph: (pageId: string, includeOriginalDashed?: boolean) => void;
   deleteEquation: (pageId: string, equationId: string) => void;
   updateDataTable: (
     pageId: string,
@@ -408,6 +502,88 @@ interface AppState {
   ) => void;
   plotTablePointsNow: (pageId: string) => void;
   selectTableRow: (pageId: string, rowId: string | null) => void;
+
+  // Day 8: Graph Analysis, Trace, Gradient & Tangent/Normal
+  setSelectedAnalysisEquationId: (equationId: string | null) => void;
+  openAnalysisForEquation: (equationId: string) => void;
+  setShowAnalysisMarkersOnGraph: (show: boolean) => void;
+  toggleAnalysisItemHidden: (equationId: string, itemKey: string) => void;
+  setAllAnalysisItemsHidden: (equationId: string, hidden: boolean) => void;
+  setTraceState: (
+    patch: Partial<{
+      equationId: string | null;
+      x: number | null;
+      y: number | null;
+      pinned: boolean;
+    }>,
+  ) => void;
+  setGradientToolState: (
+    patch: Partial<{
+      p1: { x: number; y: number } | null;
+      p2: { x: number; y: number } | null;
+      snapMode: 'curve-or-grid' | 'grid' | 'free';
+      visible: boolean;
+      equationId: string | null;
+    }>,
+  ) => void;
+  clearGradientTool: () => void;
+  setTangentToolState: (
+    patch: Partial<{
+      equationId: string | null;
+      x: number | null;
+      showTangent: boolean;
+      showNormal: boolean;
+    }>,
+  ) => void;
+
+  // Day 9: Simultaneous Equations & Solver actions
+  setShowIntersectionsOnGraph: (show: boolean) => void;
+  setSolverOverlay: (overlay: {
+    points: Array<{ x: number; y: number; label?: string }>;
+    horizontalTargetY: number | null;
+  }) => void;
+  clearSolverOverlay: () => void;
+  plotExpressionsFromSolver: (pageId: string, expressions: string[]) => void;
+
+  // Day 11: Reference PDF & Image actions
+  openReferenceDocument: (params: {
+    sourceKind: 'pdf' | 'image';
+    fileName: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    pageCount: number;
+    imageWidthPx?: number;
+    imageHeightPx?: number;
+    warning?: string | null;
+  }) => void;
+  setReferenceError: (error: PdfLoadErrorInfo | null) => void;
+  setReferenceWarning: (warning: string | null) => void;
+  closeReferenceDocument: () => void;
+  setReferencePage: (pageNumber: number) => void;
+  setReferenceViewState: (patch: {
+    zoom?: number;
+    fitMode?: PdfFitMode;
+    userRotation?: PdfRotationDeg;
+    pageCount?: number;
+  }) => void;
+  rotateReferenceBy: (deltaDeg: 90 | -90) => void;
+  setPdfTool: (tool: PdfAnnotationTool) => void;
+  setPdfShapeType: (shapeType: PdfShapeSubKind) => void;
+  setPdfStrokeColor: (color: string) => void;
+  setPdfHighlighterColor: (color: string) => void;
+  setPdfStickyColor: (color: string) => void;
+  setPdfStrokeWidthPt: (widthPt: number) => void;
+  setPdfFontSizePt: (fontSizePt: number) => void;
+  setPdfSelectedAnnotationIds: (ids: string[]) => void;
+  setPdfActiveCommentId: (id: string | null) => void;
+  setPdfEditingAnnotationId: (id: string | null) => void;
+  addPdfAnnotation: (annotation: PdfAnnotation) => void;
+  updatePdfAnnotation: (id: string, patch: Partial<PdfAnnotation>, recordUndo?: boolean) => void;
+  replacePdfAnnotations: (nextAnnotations: PdfAnnotation[], recordUndo?: boolean) => void;
+  deletePdfAnnotations: (ids: string[]) => void;
+  clearCurrentPdfPageAnnotations: () => void;
+  undoPdfAnnotation: () => void;
+  redoPdfAnnotation: () => void;
 
   executeSelfTests: () => void;
 }
@@ -528,15 +704,72 @@ export const useAppStore = create<AppState>((set, get) => {
     selectedTableRowId: null,
     scaleLabPrefillRange: null,
 
+    transformationLab: {
+      activePreview: false,
+      baseExpression: 'y = x^2',
+      angleUnit: 'deg',
+      a: 1,
+      h: 0,
+      k: 0,
+    },
+
+    selectedAnalysisEquationId: null,
+    showAnalysisMarkersOnGraph: true,
+    analysisHiddenItems: {},
+    traceState: {
+      equationId: null,
+      x: null,
+      y: null,
+      pinned: false,
+    },
+    gradientToolState: {
+      p1: null,
+      p2: null,
+      snapMode: 'curve-or-grid',
+      visible: true,
+      equationId: null,
+    },
+    tangentToolState: {
+      equationId: null,
+      x: null,
+      showTangent: true,
+      showNormal: true,
+    },
+
+    showIntersectionsOnGraph: true,
+    solverOverlay: {
+      points: [],
+      horizontalTargetY: null,
+    },
+
+    referenceDoc: null,
+    referenceBytes: null,
+    referenceWarning: null,
+    referenceError: null,
+    referenceUndoStack: [],
+    referenceRedoStack: [],
+    lastEditDomain: 'booklet',
+    pdfTool: 'select',
+    pdfShapeType: 'rectangle',
+    pdfStrokeColor: '#1F5FBF',
+    pdfHighlighterColor: '#FDE047',
+    pdfStickyColor: '#FEF08A',
+    pdfStrokeWidthPt: 2.2,
+    pdfFontSizePt: 13,
+    pdfSelectedAnnotationIds: [],
+    pdfActiveCommentId: null,
+    pdfEditingAnnotationId: null,
+
     activeModal: 'none',
     selfTestResult: null,
 
     initialize: async () => {
       set({ loading: true, loadError: null });
       try {
-        const [loadedNotebook, loadedPrefs] = await Promise.all([
+        const [loadedNotebook, loadedPrefs, loadedRef] = await Promise.all([
           loadPrimaryNotebook(),
           loadWorkspacePreferences(),
+          loadPrimaryReferenceDocument(),
         ]);
 
         const pxPerMm = loadedPrefs.pxPerMm || DEFAULT_PX_PER_MM;
@@ -554,6 +787,10 @@ export const useAppStore = create<AppState>((set, get) => {
           dock: loadedPrefs.dock,
           appearance: loadedPrefs.appearance,
           inkSettings: loadedPrefs.ink ?? createDefaultInkSettings(),
+          referenceDoc: loadedRef.record,
+          referenceBytes: loadedRef.bytes,
+          referenceUndoStack: [],
+          referenceRedoStack: [],
           undoStack: [],
           redoStack: [],
           loading: false,
@@ -583,6 +820,22 @@ export const useAppStore = create<AppState>((set, get) => {
           undoStack: [],
           redoStack: [],
           selectedPointId: null,
+          selectedAnalysisEquationId: null,
+          analysisHiddenItems: {},
+          traceState: { equationId: null, x: null, y: null, pinned: false },
+          gradientToolState: {
+            p1: null,
+            p2: null,
+            snapMode: 'curve-or-grid',
+            visible: true,
+            equationId: null,
+          },
+          tangentToolState: {
+            equationId: null,
+            x: null,
+            showTangent: true,
+            showNormal: true,
+          },
           loadError: null,
           saveError: null,
         });
@@ -693,7 +946,7 @@ export const useAppStore = create<AppState>((set, get) => {
           ...state.layout,
           viewMode: mode,
           hiddenPanels:
-            mode === 'split'
+            mode === 'split' || mode === 'graph-and-solver'
               ? { graph: false, writing: false }
               : mode === 'graph-only'
                 ? { graph: false, writing: true }
@@ -703,7 +956,13 @@ export const useAppStore = create<AppState>((set, get) => {
               ? 'writing'
               : mode === 'graph-only'
                 ? 'graph'
-                : state.layout.mobileActiveTab,
+                : mode === 'graph-and-solver'
+                  ? state.layout.mobileActiveTab === 'writing'
+                    ? 'solver'
+                    : state.layout.mobileActiveTab
+                  : state.layout.mobileActiveTab === 'solver'
+                    ? 'graph'
+                    : state.layout.mobileActiveTab,
         };
         const nextState = { ...state, layout: nextLayout };
         persistPrefs(nextState);
@@ -734,7 +993,8 @@ export const useAppStore = create<AppState>((set, get) => {
           ...state.layout.hiddenPanels,
           [panel]: hidden,
         };
-        let viewMode: ViewMode = 'split';
+        let viewMode: ViewMode =
+          state.layout.viewMode === 'graph-and-solver' ? 'graph-and-solver' : 'split';
         if (!hiddenPanels.graph && hiddenPanels.writing) {
           viewMode = 'graph-only';
         } else if (hiddenPanels.graph && !hiddenPanels.writing) {
@@ -757,13 +1017,64 @@ export const useAppStore = create<AppState>((set, get) => {
           mobileActiveTab: tab,
         };
         persistPrefs({ ...state, layout: nextLayout });
-        return { layout: nextLayout, activePageKind: tab };
+        return {
+          layout: nextLayout,
+          activePageKind: tab === 'writing' ? 'writing' : 'graph',
+        };
       });
     },
 
     resetWorkspaceLayout: () => {
       set((state) => {
         const nextLayout = createDefaultWorkspaceLayout();
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    setReferenceOpen: (open) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceOpen: open,
+          referenceLayout: state.layout.referenceLayout ?? 'pdf-left',
+          mobileActiveTab: open ? 'reference' : state.layout.mobileActiveTab === 'reference' ? 'graph' : state.layout.mobileActiveTab,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    setReferenceLayout: (layoutMode) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceOpen: true,
+          referenceLayout: layoutMode,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    setReferenceBookletFocus: (focus) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceBookletFocus: focus,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout, activePageKind: focus };
+      });
+    },
+
+    setReferenceSplitPct: (pct) => {
+      set((state) => {
+        const clamped = Math.max(20, Math.min(80, Math.round(pct * 10) / 10));
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceSplitPct: clamped,
+        };
         persistPrefs({ ...state, layout: nextLayout });
         return { layout: nextLayout };
       });
@@ -1167,6 +1478,7 @@ export const useAppStore = create<AppState>((set, get) => {
         notebook: nextHistory.notebook,
         undoStack: nextHistory.undoStack,
         redoStack: nextHistory.redoStack,
+        lastEditDomain: 'booklet',
         saveError: null,
       });
 
@@ -1181,7 +1493,16 @@ export const useAppStore = create<AppState>((set, get) => {
 
     undo: () => {
       const state = get();
-      if (state.undoStack.length === 0) return;
+      if (state.lastEditDomain === 'reference' && state.referenceUndoStack.length > 0) {
+        get().undoPdfAnnotation();
+        return;
+      }
+      if (state.undoStack.length === 0) {
+        if (state.referenceUndoStack.length > 0) {
+          get().undoPdfAnnotation();
+        }
+        return;
+      }
 
       const nextHistory = undoLastCommand({
         notebook: state.notebook,
@@ -1214,7 +1535,16 @@ export const useAppStore = create<AppState>((set, get) => {
 
     redo: () => {
       const state = get();
-      if (state.redoStack.length === 0) return;
+      if (state.lastEditDomain === 'reference' && state.referenceRedoStack.length > 0) {
+        get().redoPdfAnnotation();
+        return;
+      }
+      if (state.redoStack.length === 0) {
+        if (state.referenceRedoStack.length > 0) {
+          get().redoPdfAnnotation();
+        }
+        return;
+      }
 
       const nextHistory = redoNextCommand({
         notebook: state.notebook,
@@ -2029,7 +2359,16 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setDataDrawerOpen: (open) => set({ dataDrawerOpen: open }),
-    setDataDrawerTab: (tab) => set({ dataDrawerTab: tab, dataDrawerOpen: true, dataDrawerCollapsed: false }),
+    setDataDrawerTab: (tab) =>
+      set((s) => ({
+        dataDrawerTab: tab,
+        dataDrawerOpen: true,
+        dataDrawerCollapsed: false,
+        transformationLab:
+          tab === 'transform'
+            ? { ...s.transformationLab, activePreview: true }
+            : s.transformationLab,
+      })),
     setDataDrawerMode: (mode) => set({ dataDrawerMode: mode }),
     setDataDrawerCollapsed: (collapsed) => set({ dataDrawerCollapsed: collapsed }),
     setDataDrawerFloatingPos: (pos) => set({ dataDrawerFloatingPos: pos }),
@@ -2046,6 +2385,12 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!graphPage) return null;
       const eqCount = graphPage.objects.filter((o) => o.kind === 'equation').length;
       const styleSlot = EQUATION_PALETTE[eqCount % EQUATION_PALETTE.length];
+      const angleUnit = input.angleUnit ?? 'deg';
+      const parsed = parseEquation(input.expression, angleUnit);
+      const inferredShadeMode: InequalityShadeMode | undefined =
+        parsed.ok && parsed.kind === 'inequality'
+          ? (input.inequalityShadeMode ?? 'required')
+          : input.inequalityShadeMode;
       const eq: EquationObject = {
         id: `eq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         kind: 'equation',
@@ -2056,8 +2401,9 @@ export const useAppStore = create<AppState>((set, get) => {
         color: input.color ?? styleSlot.color,
         lineStyle: input.lineStyle ?? styleSlot.lineStyle,
         visible: input.visible ?? true,
-        angleUnit: input.angleUnit ?? 'deg',
+        angleUnit,
         showLegend: input.showLegend ?? true,
+        ...(inferredShadeMode ? { inequalityShadeMode: inferredShadeMode } : {}),
       };
       const cmd = createAddEquationCommand(pageId, eq);
       get().executeNotebookCommand(cmd);
@@ -2074,6 +2420,91 @@ export const useAppStore = create<AppState>((set, get) => {
       const next: EquationObject = { ...existing, ...patch };
       const cmd = createUpdateEquationCommand(pageId, equationId, label, existing, next);
       get().executeNotebookCommand(cmd);
+    },
+
+    setTransformationLab: (patch) =>
+      set((s) => ({
+        transformationLab: { ...s.transformationLab, ...patch },
+      })),
+
+    resetTransformationLab: () =>
+      set((s) => ({
+        transformationLab: {
+          ...s.transformationLab,
+          a: 1,
+          h: 0,
+          k: 0,
+        },
+      })),
+
+    commitTransformationToGraph: (pageId, includeOriginalDashed = true) => {
+      const graphPage = getGraphPage(get().notebook, pageId);
+      if (!graphPage) return;
+      const lab = get().transformationLab;
+      const built = buildTransformedEquationText(
+        lab.baseExpression,
+        lab.a,
+        lab.h,
+        lab.k,
+        lab.angleUnit,
+      );
+      if (!built.ok) return;
+
+      const existingEqs = graphPage.objects.filter(
+        (o): o is EquationObject => o.kind === 'equation',
+      );
+      const normOrig = normaliseEquationInput(built.originalEquation).replace(/\s+/g, '');
+      const hasOrig = existingEqs.some(
+        (e) => normaliseEquationInput(e.expression).replace(/\s+/g, '') === normOrig,
+      );
+
+      const cmds: NotebookCommand[] = [];
+      let zOffset = graphPage.objects.length + 1;
+
+      if (includeOriginalDashed && !hasOrig) {
+        const origEq: EquationObject = {
+          id: `eq-${Date.now()}-orig-${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'equation',
+          zIndex: zOffset++,
+          createdAt: new Date().toISOString(),
+          expression: built.originalEquation,
+          label: 'Original f(x)',
+          color: '#64748B',
+          lineStyle: 'dashed',
+          visible: true,
+          angleUnit: lab.angleUnit,
+          showLegend: true,
+        };
+        cmds.push(createAddEquationCommand(pageId, origEq));
+      }
+
+      const slot = EQUATION_PALETTE[(existingEqs.length + cmds.length) % EQUATION_PALETTE.length];
+      const transEq: EquationObject = {
+        id: `eq-${Date.now()}-trans-${Math.random().toString(36).slice(2, 5)}`,
+        kind: 'equation',
+        zIndex: zOffset,
+        createdAt: new Date().toISOString(),
+        expression: built.transformedEquation,
+        label: built.symbolicForm,
+        color: slot.color,
+        lineStyle: 'solid',
+        visible: true,
+        angleUnit: lab.angleUnit,
+        showLegend: true,
+      };
+      cmds.push(createAddEquationCommand(pageId, transEq));
+
+      if (cmds.length === 1) {
+        get().executeNotebookCommand(cmds[0]);
+      } else {
+        get().executeNotebookCommand({
+          id: `cmd-transform-${Date.now()}`,
+          label: `Plot transformed ${built.transformedEquation}`,
+          timestamp: new Date().toISOString(),
+          execute: (nb) => cmds.reduce((acc, c) => c.execute(acc), nb),
+          undo: (nb) => [...cmds].reverse().reduce((acc, c) => c.undo(acc), nb),
+        });
+      }
     },
 
     deleteEquation: (pageId, equationId) => {
@@ -2162,6 +2593,447 @@ export const useAppStore = create<AppState>((set, get) => {
         selectedTableRowId: rowId,
         selectedPointId: matchPt ? matchPt.id : null,
         selectedObjectIds: matchPt ? [matchPt.id] : [],
+      });
+    },
+
+    setSelectedAnalysisEquationId: (equationId) =>
+      set((s) => ({
+        selectedAnalysisEquationId: equationId,
+        tangentToolState: {
+          ...s.tangentToolState,
+          equationId: equationId ?? s.tangentToolState.equationId,
+        },
+        traceState: {
+          ...s.traceState,
+          equationId: equationId ?? s.traceState.equationId,
+        },
+      })),
+
+    openAnalysisForEquation: (equationId) =>
+      set((s) => ({
+        selectedAnalysisEquationId: equationId,
+        dataDrawerTab: 'analysis',
+        dataDrawerOpen: true,
+        dataDrawerCollapsed: false,
+        tangentToolState: {
+          ...s.tangentToolState,
+          equationId,
+        },
+        traceState: {
+          ...s.traceState,
+          equationId,
+        },
+      })),
+
+    setShowAnalysisMarkersOnGraph: (show) => set({ showAnalysisMarkersOnGraph: show }),
+
+    toggleAnalysisItemHidden: (equationId, itemKey) =>
+      set((s) => {
+        const prevMap = s.analysisHiddenItems[equationId] ?? {};
+        return {
+          analysisHiddenItems: {
+            ...s.analysisHiddenItems,
+            [equationId]: {
+              ...prevMap,
+              [itemKey]: !prevMap[itemKey],
+            },
+          },
+        };
+      }),
+
+    setAllAnalysisItemsHidden: (equationId, hidden) =>
+      set((s) => ({
+        analysisHiddenItems: {
+          ...s.analysisHiddenItems,
+          [equationId]: {
+            equation: hidden,
+            gradient: hidden,
+            yIntercept: hidden,
+            xIntercept: hidden,
+            roots: hidden,
+            turningPoint: hidden,
+            axisOfSymmetry: hidden,
+            stationaryPoints: hidden,
+            inflectionPoint: hidden,
+            working: hidden,
+          },
+        },
+      })),
+
+    setTraceState: (patch) =>
+      set((s) => ({
+        traceState: { ...s.traceState, ...patch },
+      })),
+
+    setGradientToolState: (patch) =>
+      set((s) => ({
+        gradientToolState: { ...s.gradientToolState, ...patch },
+      })),
+
+    clearGradientTool: () =>
+      set((s) => ({
+        gradientToolState: {
+          ...s.gradientToolState,
+          p1: null,
+          p2: null,
+        },
+      })),
+
+    setTangentToolState: (patch) =>
+      set((s) => ({
+        tangentToolState: { ...s.tangentToolState, ...patch },
+      })),
+
+    setShowIntersectionsOnGraph: (show) => set({ showIntersectionsOnGraph: show }),
+
+    setSolverOverlay: (overlay) => set({ solverOverlay: overlay }),
+
+    clearSolverOverlay: () =>
+      set({ solverOverlay: { points: [], horizontalTargetY: null } }),
+
+    plotExpressionsFromSolver: (pageId, expressions) => {
+      const gp = getGraphPage(get().notebook, pageId);
+      if (!gp) return;
+
+      const existingEqs = gp.objects.filter(
+        (o): o is EquationObject => o.kind === 'equation',
+      );
+
+      for (const raw of expressions) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const normTarget = normaliseEquationInput(trimmed).replace(/\s+/g, '');
+        const match = existingEqs.find(
+          (e) => normaliseEquationInput(e.expression).replace(/\s+/g, '') === normTarget,
+        );
+        if (match) {
+          if (!match.visible) {
+            get().updateEquation(pageId, match.id, { visible: true }, 'Show solver equation');
+          }
+        } else {
+          const added = get().addEquation(pageId, { expression: trimmed });
+          if (added) existingEqs.push(added);
+        }
+      }
+      set({ showIntersectionsOnGraph: true });
+    },
+
+    openReferenceDocument: ({
+      sourceKind,
+      fileName,
+      mimeType,
+      bytes,
+      pageCount,
+      imageWidthPx,
+      imageHeightPx,
+      warning = null,
+    }) => {
+      const now = new Date().toISOString();
+      const record: ReferenceDocumentRecord = {
+        schemaVersion: SCHEMA_VERSION,
+        id: 'reference-primary',
+        sourceKind,
+        fileName,
+        mimeType,
+        fileSizeBytes: bytes.byteLength,
+        pageCount: Math.max(1, pageCount),
+        currentPage: 1,
+        zoom: 1,
+        fitMode: 'fit-width',
+        userRotation: 0,
+        imageWidthPx,
+        imageHeightPx,
+        annotations: [],
+        updatedAt: now,
+      };
+      const bytesCopy = bytes.slice();
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceOpen: true,
+          referenceLayout: state.layout.referenceLayout ?? 'pdf-left',
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return {
+          layout: nextLayout,
+          referenceDoc: record,
+          referenceBytes: bytesCopy,
+          referenceWarning: warning,
+          referenceError: null,
+          referenceUndoStack: [],
+          referenceRedoStack: [],
+          pdfSelectedAnnotationIds: [],
+          pdfActiveCommentId: null,
+          pdfEditingAnnotationId: null,
+        };
+      });
+      void saveReferenceBinaryFile(record, bytesCopy).catch((error) => {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Could not save reference file in browser storage.';
+        set({ saveError: message });
+      });
+    },
+
+    setReferenceError: (error) => set({ referenceError: error }),
+    setReferenceWarning: (warning) => set({ referenceWarning: warning }),
+
+    closeReferenceDocument: () => {
+      set({
+        referenceDoc: null,
+        referenceBytes: null,
+        referenceWarning: null,
+        referenceError: null,
+        referenceUndoStack: [],
+        referenceRedoStack: [],
+        pdfSelectedAnnotationIds: [],
+        pdfActiveCommentId: null,
+        pdfEditingAnnotationId: null,
+      });
+      void clearPrimaryReferenceDocument();
+    },
+
+    setReferencePage: (pageNumber) => {
+      set((state) => {
+        if (!state.referenceDoc) return {};
+        const clamped = Math.max(1, Math.min(state.referenceDoc.pageCount, Math.round(pageNumber)));
+        if (clamped === state.referenceDoc.currentPage) return {};
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          currentPage: clamped,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return {
+          referenceDoc: nextDoc,
+          pdfSelectedAnnotationIds: [],
+          pdfEditingAnnotationId: null,
+        };
+      });
+    },
+
+    setReferenceViewState: (patch) => {
+      set((state) => {
+        if (!state.referenceDoc) return {};
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          ...patch,
+          zoom:
+            patch.zoom !== undefined
+              ? Math.max(0.25, Math.min(4, Math.round(patch.zoom * 1000) / 1000))
+              : state.referenceDoc.zoom,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return { referenceDoc: nextDoc };
+      });
+    },
+
+    rotateReferenceBy: (deltaDeg) => {
+      set((state) => {
+        if (!state.referenceDoc) return {};
+        const nextRot = normalizePdfRotation(state.referenceDoc.userRotation + deltaDeg);
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          userRotation: nextRot,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return { referenceDoc: nextDoc };
+      });
+    },
+
+    setPdfTool: (tool) =>
+      set({
+        pdfTool: tool,
+        pdfEditingAnnotationId: tool === 'select' ? null : null,
+      }),
+    setPdfShapeType: (shapeType) => set({ pdfShapeType: shapeType }),
+    setPdfStrokeColor: (color) => set({ pdfStrokeColor: color }),
+    setPdfHighlighterColor: (color) => set({ pdfHighlighterColor: color }),
+    setPdfStickyColor: (color) => set({ pdfStickyColor: color }),
+    setPdfStrokeWidthPt: (widthPt) => set({ pdfStrokeWidthPt: widthPt }),
+    setPdfFontSizePt: (fontSizePt) => set({ pdfFontSizePt: fontSizePt }),
+    setPdfSelectedAnnotationIds: (ids) => set({ pdfSelectedAnnotationIds: ids }),
+    setPdfActiveCommentId: (id) => set({ pdfActiveCommentId: id }),
+    setPdfEditingAnnotationId: (id) => set({ pdfEditingAnnotationId: id }),
+
+    addPdfAnnotation: (annotation) => {
+      set((state) => {
+        if (!state.referenceDoc) return {};
+        const prevAnnots = state.referenceDoc.annotations;
+        const nextAnnots = [...prevAnnots, annotation];
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          annotations: nextAnnots,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return {
+          referenceDoc: nextDoc,
+          referenceUndoStack: [...state.referenceUndoStack.slice(-59), prevAnnots],
+          referenceRedoStack: [],
+          lastEditDomain: 'reference',
+        };
+      });
+    },
+
+    updatePdfAnnotation: (id, patch, recordUndo = true) => {
+      set((state) => {
+        if (!state.referenceDoc) return {};
+        const prevAnnots = state.referenceDoc.annotations;
+        const nextAnnots = prevAnnots.map((a) =>
+          a.id === id
+            ? ({
+                ...a,
+                ...patch,
+                updatedAt: new Date().toISOString(),
+              } as PdfAnnotation)
+            : a,
+        );
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          annotations: nextAnnots,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return {
+          referenceDoc: nextDoc,
+          ...(recordUndo
+            ? {
+                referenceUndoStack: [...state.referenceUndoStack.slice(-59), prevAnnots],
+                referenceRedoStack: [],
+                lastEditDomain: 'reference' as const,
+              }
+            : {}),
+        };
+      });
+    },
+
+    replacePdfAnnotations: (nextAnnotations, recordUndo = true) => {
+      set((state) => {
+        if (!state.referenceDoc) return {};
+        const prevAnnots = state.referenceDoc.annotations;
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          annotations: nextAnnotations,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return {
+          referenceDoc: nextDoc,
+          ...(recordUndo
+            ? {
+                referenceUndoStack: [...state.referenceUndoStack.slice(-59), prevAnnots],
+                referenceRedoStack: [],
+                lastEditDomain: 'reference' as const,
+              }
+            : {}),
+        };
+      });
+    },
+
+    deletePdfAnnotations: (ids) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      set((state) => {
+        if (!state.referenceDoc) return {};
+        const prevAnnots = state.referenceDoc.annotations;
+        const nextAnnots = prevAnnots.filter((a) => !idSet.has(a.id));
+        if (nextAnnots.length === prevAnnots.length) return {};
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          annotations: nextAnnots,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return {
+          referenceDoc: nextDoc,
+          referenceUndoStack: [...state.referenceUndoStack.slice(-59), prevAnnots],
+          referenceRedoStack: [],
+          lastEditDomain: 'reference',
+          pdfSelectedAnnotationIds: state.pdfSelectedAnnotationIds.filter((x) => !idSet.has(x)),
+          pdfActiveCommentId:
+            state.pdfActiveCommentId && idSet.has(state.pdfActiveCommentId)
+              ? null
+              : state.pdfActiveCommentId,
+          pdfEditingAnnotationId:
+            state.pdfEditingAnnotationId && idSet.has(state.pdfEditingAnnotationId)
+              ? null
+              : state.pdfEditingAnnotationId,
+        };
+      });
+    },
+
+    clearCurrentPdfPageAnnotations: () => {
+      set((state) => {
+        if (!state.referenceDoc) return {};
+        const pageNum = state.referenceDoc.currentPage;
+        const prevAnnots = state.referenceDoc.annotations;
+        const nextAnnots = prevAnnots.filter((a) => a.pageNumber !== pageNum);
+        if (nextAnnots.length === prevAnnots.length) return {};
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          annotations: nextAnnots,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return {
+          referenceDoc: nextDoc,
+          referenceUndoStack: [...state.referenceUndoStack.slice(-59), prevAnnots],
+          referenceRedoStack: [],
+          lastEditDomain: 'reference',
+          pdfSelectedAnnotationIds: [],
+          pdfActiveCommentId: null,
+          pdfEditingAnnotationId: null,
+        };
+      });
+    },
+
+    undoPdfAnnotation: () => {
+      set((state) => {
+        if (!state.referenceDoc || state.referenceUndoStack.length === 0) return {};
+        const prev = state.referenceUndoStack[state.referenceUndoStack.length - 1];
+        const nextUndo = state.referenceUndoStack.slice(0, -1);
+        const nextRedo = [...state.referenceRedoStack, state.referenceDoc.annotations];
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          annotations: prev,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return {
+          referenceDoc: nextDoc,
+          referenceUndoStack: nextUndo,
+          referenceRedoStack: nextRedo,
+          lastEditDomain: 'reference',
+          pdfSelectedAnnotationIds: [],
+          pdfEditingAnnotationId: null,
+        };
+      });
+    },
+
+    redoPdfAnnotation: () => {
+      set((state) => {
+        if (!state.referenceDoc || state.referenceRedoStack.length === 0) return {};
+        const next = state.referenceRedoStack[state.referenceRedoStack.length - 1];
+        const nextRedo = state.referenceRedoStack.slice(0, -1);
+        const nextUndo = [...state.referenceUndoStack, state.referenceDoc.annotations];
+        const nextDoc: ReferenceDocumentRecord = {
+          ...state.referenceDoc,
+          annotations: next,
+          updatedAt: new Date().toISOString(),
+        };
+        void saveReferenceDocRecord(nextDoc);
+        return {
+          referenceDoc: nextDoc,
+          referenceUndoStack: nextUndo,
+          referenceRedoStack: nextRedo,
+          lastEditDomain: 'reference',
+          pdfSelectedAnnotationIds: [],
+          pdfEditingAnnotationId: null,
+        };
       });
     },
 

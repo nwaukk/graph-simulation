@@ -9,6 +9,7 @@ import {
   SCHEMA_VERSION,
   type InkToolSettings,
   type Notebook,
+  type ReferenceDocumentRecord,
 } from './types';
 import {
   createDefaultDockConfig,
@@ -18,11 +19,14 @@ import {
 } from './workspace';
 
 const DB_NAME = 'graphbook-pro-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const NOTEBOOK_STORE = 'notebooks';
 const PREFS_STORE = 'preferences';
+const REF_DOC_STORE = 'referenceDocs';
+const REF_FILE_STORE = 'referenceFiles';
 const PRIMARY_NOTEBOOK_ID = 'notebook-primary';
 const PRIMARY_PREFS_ID = 'workspace-primary';
+const PRIMARY_REF_ID = 'reference-primary';
 
 export interface WorkspacePreferences {
   schemaVersion: number;
@@ -34,6 +38,12 @@ export interface WorkspacePreferences {
   ink?: InkToolSettings;
 }
 
+export interface StoredReferenceFile {
+  id: string;
+  bytes: ArrayBuffer;
+  updatedAt: string;
+}
+
 interface GraphBookDB extends DBSchema {
   notebooks: {
     key: string;
@@ -42,6 +52,14 @@ interface GraphBookDB extends DBSchema {
   preferences: {
     key: string;
     value: WorkspacePreferences;
+  };
+  referenceDocs: {
+    key: string;
+    value: ReferenceDocumentRecord;
+  };
+  referenceFiles: {
+    key: string;
+    value: StoredReferenceFile;
   };
 }
 
@@ -56,6 +74,12 @@ function getDatabase(): Promise<IDBPDatabase<GraphBookDB>> {
         }
         if (!db.objectStoreNames.contains(PREFS_STORE)) {
           db.createObjectStore(PREFS_STORE, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(REF_DOC_STORE)) {
+          db.createObjectStore(REF_DOC_STORE, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(REF_FILE_STORE)) {
+          db.createObjectStore(REF_FILE_STORE, { keyPath: 'id' });
         }
       },
     });
@@ -247,3 +271,69 @@ export async function resetPrimaryNotebook(): Promise<Notebook> {
   await db.put(NOTEBOOK_STORE, fresh);
   return fresh;
 }
+
+export async function loadPrimaryReferenceDocument(): Promise<{
+  record: ReferenceDocumentRecord | null;
+  bytes: Uint8Array | null;
+}> {
+  try {
+    const db = await getDatabase();
+    const [record, file] = await Promise.all([
+      db.get(REF_DOC_STORE, PRIMARY_REF_ID),
+      db.get(REF_FILE_STORE, PRIMARY_REF_ID),
+    ]);
+    if (!record || !file || !(file.bytes instanceof ArrayBuffer)) {
+      return { record: null, bytes: null };
+    }
+    return {
+      record: {
+        ...record,
+        annotations: Array.isArray(record.annotations) ? record.annotations : [],
+      },
+      bytes: new Uint8Array(file.bytes),
+    };
+  } catch {
+    return { record: null, bytes: null };
+  }
+}
+
+let refDocSaveQueue: Promise<void> = Promise.resolve();
+
+export function saveReferenceDocRecord(record: ReferenceDocumentRecord): Promise<void> {
+  refDocSaveQueue = refDocSaveQueue
+    .catch(() => {
+      // Allow subsequent saves after a prior error
+    })
+    .then(async () => {
+      const db = await getDatabase();
+      await db.put(REF_DOC_STORE, { ...record, id: PRIMARY_REF_ID });
+    });
+  return refDocSaveQueue;
+}
+
+export async function saveReferenceBinaryFile(
+  record: ReferenceDocumentRecord,
+  bytes: Uint8Array,
+): Promise<void> {
+  const db = await getDatabase();
+  const copied = new Uint8Array(bytes.byteLength);
+  copied.set(bytes);
+  const now = new Date().toISOString();
+  await Promise.all([
+    db.put(REF_DOC_STORE, { ...record, id: PRIMARY_REF_ID }),
+    db.put(REF_FILE_STORE, {
+      id: PRIMARY_REF_ID,
+      bytes: copied.buffer,
+      updatedAt: now,
+    }),
+  ]);
+}
+
+export async function clearPrimaryReferenceDocument(): Promise<void> {
+  const db = await getDatabase();
+  await Promise.all([
+    db.delete(REF_DOC_STORE, PRIMARY_REF_ID),
+    db.delete(REF_FILE_STORE, PRIMARY_REF_ID),
+  ]);
+}
+

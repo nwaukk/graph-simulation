@@ -61,6 +61,9 @@ export default function App() {
   const ungroupSelectedObjects = useAppStore((s) => s.ungroupSelectedObjects);
   const deletePageObjects = useAppStore((s) => s.deletePageObjects);
   const selectedObjectIds = useAppStore((s) => s.selectedObjectIds);
+  const pdfSelectedAnnotationIds = useAppStore((s) => s.pdfSelectedAnnotationIds);
+  const deletePdfAnnotations = useAppStore((s) => s.deletePdfAnnotations);
+  const lastEditDomain = useAppStore((s) => s.lastEditDomain);
   const notebook = useAppStore((s) => s.notebook);
 
   const palette = resolveThemePalette(appearance);
@@ -176,6 +179,16 @@ export default function App() {
         }
       }
 
+      if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        ((lastEditDomain === 'reference' && pdfSelectedAnnotationIds.length > 0) ||
+          (selectedObjectIds.length === 0 && pdfSelectedAnnotationIds.length > 0))
+      ) {
+        e.preventDefault();
+        deletePdfAnnotations(pdfSelectedAnnotationIds);
+        return;
+      }
+
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedObjectIds.length > 0) {
         e.preventDefault();
         const idSet = new Set(selectedObjectIds);
@@ -237,11 +250,14 @@ export default function App() {
     activePageKind,
     copySelectedObjects,
     deletePageObjects,
+    deletePdfAnnotations,
     duplicateSelectedObjects,
     fitPanelPage,
     groupSelectedObjects,
+    lastEditDomain,
     notebook.pages,
     pasteClipboardObjects,
+    pdfSelectedAnnotationIds,
     redo,
     selectedObjectIds,
     setActiveModal,

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Calculator,
   CheckSquare,
   ChevronDown,
   Columns2,
+  FileText,
   HelpCircle,
   Maximize,
   Minimize,
@@ -26,11 +28,13 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
   const activeModal = useAppStore((s) => s.activeModal);
 
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const setReferenceOpen = useAppStore((s) => s.setReferenceOpen);
   const resetWorkspaceLayout = useAppStore((s) => s.resetWorkspaceLayout);
   const resetDockPosition = useAppStore((s) => s.resetDockPosition);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
 
   const palette = resolveThemePalette(appearance);
+  const referenceOpen = Boolean(layout.referenceOpen);
   const [helpOpen, setHelpOpen] = useState(false);
   const helpMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -71,11 +75,14 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
         >
           <button
             type="button"
-            onClick={() => setViewMode('split')}
-            aria-pressed={layout.viewMode === 'split'}
+            onClick={() => {
+              if (referenceOpen) setReferenceOpen(false);
+              setViewMode('split');
+            }}
+            aria-pressed={!referenceOpen && layout.viewMode === 'split'}
             className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-bold transition-colors"
             style={
-              layout.viewMode === 'split'
+              !referenceOpen && layout.viewMode === 'split'
                 ? { backgroundColor: palette.accent, color: palette.accentContrast }
                 : { color: palette.textPrimary }
             }
@@ -86,11 +93,14 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
 
           <button
             type="button"
-            onClick={() => setViewMode('graph-only')}
-            aria-pressed={layout.viewMode === 'graph-only'}
+            onClick={() => {
+              if (referenceOpen) setReferenceOpen(false);
+              setViewMode('graph-only');
+            }}
+            aria-pressed={!referenceOpen && layout.viewMode === 'graph-only'}
             className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-bold transition-colors"
             style={
-              layout.viewMode === 'graph-only'
+              !referenceOpen && layout.viewMode === 'graph-only'
                 ? { backgroundColor: palette.accent, color: palette.accentContrast }
                 : { color: palette.textPrimary }
             }
@@ -101,11 +111,14 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
 
           <button
             type="button"
-            onClick={() => setViewMode('writing-only')}
-            aria-pressed={layout.viewMode === 'writing-only'}
+            onClick={() => {
+              if (referenceOpen) setReferenceOpen(false);
+              setViewMode('writing-only');
+            }}
+            aria-pressed={!referenceOpen && layout.viewMode === 'writing-only'}
             className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-bold transition-colors"
             style={
-              layout.viewMode === 'writing-only'
+              !referenceOpen && layout.viewMode === 'writing-only'
                 ? { backgroundColor: palette.accent, color: palette.accentContrast }
                 : { color: palette.textPrimary }
             }
@@ -113,7 +126,67 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
             <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Writing only</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (referenceOpen) setReferenceOpen(false);
+              setViewMode('graph-and-solver');
+            }}
+            aria-pressed={!referenceOpen && layout.viewMode === 'graph-and-solver'}
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-bold transition-colors"
+            style={
+              !referenceOpen && layout.viewMode === 'graph-and-solver'
+                ? { backgroundColor: palette.accent, color: palette.accentContrast }
+                : { color: palette.textPrimary }
+            }
+          >
+            <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Graph &amp; solver</span>
+          </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setReferenceOpen(!referenceOpen)}
+          aria-pressed={referenceOpen}
+          title="Open or hide Reference PDF & worksheet panel"
+          aria-label="Reference PDF workspace"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs font-bold transition-colors hover:opacity-85"
+          style={{
+            backgroundColor: referenceOpen ? palette.accent : palette.surfaceAltBg,
+            borderColor: referenceOpen ? palette.accent : palette.borderColor,
+            color: referenceOpen ? palette.accentContrast : palette.textPrimary,
+          }}
+        >
+          <FileText className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden sm:inline">PDF / Ref</span>
+        </button>
+
+        {/* Mobile quick toggle for Graph & solver */}
+        <button
+          type="button"
+          onClick={() =>
+            setViewMode(layout.viewMode === 'graph-and-solver' ? 'split' : 'graph-and-solver')
+          }
+          aria-pressed={layout.viewMode === 'graph-and-solver'}
+          title="Graph and solver"
+          aria-label="Graph and solver view mode"
+          className="md:hidden inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded border px-2 text-xs font-bold transition-colors"
+          style={{
+            backgroundColor:
+              layout.viewMode === 'graph-and-solver' ? palette.accent : palette.surfaceAltBg,
+            borderColor:
+              layout.viewMode === 'graph-and-solver' ? palette.accent : palette.borderColor,
+            color:
+              layout.viewMode === 'graph-and-solver'
+                ? palette.accentContrast
+                : palette.textPrimary,
+          }}
+        >
+          <Calculator className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden xs:inline">Solver</span>
+        </button>
 
         <button
           type="button"

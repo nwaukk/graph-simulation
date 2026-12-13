@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, FlaskConical } from 'lucide-react';
 import { KatexFormula } from '../../components/KatexFormula';
+import {
+  computeTangentAndNormal,
+  computeTwoPointGradient,
+  formatPointText,
+} from '../../core/analysis';
 import { computeGridGeometry, mmToScreen, type GraphPoint } from '../../core/coordinates';
 import { checkPointsOutsidePage } from '../../core/dataTable';
-import { equationLineDashArray, equationToLatex } from '../../core/equations';
+import { equationLineDashArray, equationToLatex, parseEquation } from '../../core/equations';
 import {
   computeVisibleGraphRange,
   formatCleanNumber,
@@ -45,6 +50,15 @@ export function GraphPageView({ page }: GraphPageViewProps) {
   const setActiveModal = useAppStore((s) => s.setActiveModal);
   const openScaleLabWithRange = useAppStore((s) => s.openScaleLabWithRange);
   const setDataDrawerTab = useAppStore((s) => s.setDataDrawerTab);
+  const traceState = useAppStore((s) => s.traceState);
+  const setTraceState = useAppStore((s) => s.setTraceState);
+  const gradientToolState = useAppStore((s) => s.gradientToolState);
+  const clearGradientTool = useAppStore((s) => s.clearGradientTool);
+  const tangentToolState = useAppStore((s) => s.tangentToolState);
+  const setTangentToolState = useAppStore((s) => s.setTangentToolState);
+  const selectedAnalysisEquationId = useAppStore((s) => s.selectedAnalysisEquationId);
+  const showIntersectionsOnGraph = useAppStore((s) => s.showIntersectionsOnGraph);
+  const setShowIntersectionsOnGraph = useAppStore((s) => s.setShowIntersectionsOnGraph);
 
   const [cursorGraphPt, setCursorGraphPt] = useState<GraphPoint | null>(null);
   const [previewObjects, setPreviewObjects] = useState<PageObject[] | null>(null);
@@ -444,6 +458,102 @@ export function GraphPageView({ page }: GraphPageViewProps) {
               )}
             </div>
           )}
+
+          {activeTool === 'trace' && (
+            <div className="flex items-center gap-2 border-l pl-2 tabular-nums" style={{ borderColor: palette.borderColor }}>
+              <span className="font-bold">
+                Trace:{' '}
+                {traceState.x !== null && traceState.y !== null
+                  ? formatPointText({ x: traceState.x, y: traceState.y })
+                  : 'Move or click along a curve'}
+              </span>
+              {traceState.x !== null && (
+                <button
+                  type="button"
+                  onClick={() => setTraceState({ pinned: !traceState.pinned })}
+                  className="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                  style={{ borderColor: palette.borderColor, backgroundColor: palette.surfaceAltBg }}
+                >
+                  {traceState.pinned ? 'Unpin' : 'Pin'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDataDrawerTab('analysis')}
+                className="font-bold hover:underline"
+                style={{ color: palette.accent }}
+              >
+                Analysis…
+              </button>
+            </div>
+          )}
+
+          {activeTool === 'gradient' && (
+            <div className="flex items-center gap-2 border-l pl-2 tabular-nums" style={{ borderColor: palette.borderColor }}>
+              <span className="font-bold">
+                {gradientToolState.p1 && gradientToolState.p2
+                  ? computeTwoPointGradient(gradientToolState.p1, gradientToolState.p2).formulaText
+                  : gradientToolState.p1
+                    ? 'Click 2nd point to draw rise/run triangle'
+                    : 'Click 1st point on grid or curve'}
+              </span>
+              {gradientToolState.p1 && (
+                <button
+                  type="button"
+                  onClick={clearGradientTool}
+                  className="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                  style={{ borderColor: palette.borderColor, backgroundColor: palette.surfaceAltBg }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
+
+          {activeTool === 'tangent' && (() => {
+            const visibleEqs = page.objects.filter(
+              (o): o is EquationObject => o.kind === 'equation' && o.visible,
+            );
+            const targetEq =
+              visibleEqs.find((e) => e.id === tangentToolState.equationId) ??
+              visibleEqs.find((e) => e.id === selectedAnalysisEquationId) ??
+              visibleEqs[0] ??
+              null;
+            const res =
+              targetEq && tangentToolState.x !== null
+                ? computeTangentAndNormal(
+                    targetEq.expression,
+                    targetEq.angleUnit,
+                    tangentToolState.x,
+                    config.scaleX,
+                    config.scaleY,
+                  )
+                : null;
+            return (
+              <div className="flex flex-wrap items-center gap-2 border-l pl-2 tabular-nums" style={{ borderColor: palette.borderColor }}>
+                {res && res.ok ? (
+                  <span className="font-bold">
+                    Tangent: {res.tangentEquation} · Normal: {res.normalEquation}
+                    {!res.scalesEqual ? ' (unequal scales — angle not 90° on paper)' : ''}
+                  </span>
+                ) : (
+                  <span className="font-bold">
+                    {targetEq ? 'Click a curve to draw tangent & normal' : 'Add an equation first'}
+                  </span>
+                )}
+                {tangentToolState.x !== null && (
+                  <button
+                    type="button"
+                    onClick={() => setTangentToolState({ x: null })}
+                    className="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                    style={{ borderColor: palette.borderColor, backgroundColor: palette.surfaceAltBg }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {outOfBounds.outOfBoundsCount > 0 && outOfBounds.suggestedRange && (
@@ -492,44 +602,89 @@ export function GraphPageView({ page }: GraphPageViewProps) {
             <span className="text-[10px] font-bold uppercase tracking-wide" style={{ color: palette.textMuted }}>
               Legend
             </span>
-            <button
-              type="button"
-              onClick={() => setDataDrawerTab('equations')}
-              className="text-[10px] font-bold hover:underline"
-              style={{ color: palette.accent }}
-            >
-              Edit
-            </button>
+            <div className="flex items-center gap-2">
+              {page.objects.filter((o) => o.kind === 'equation' && o.visible).length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowIntersectionsOnGraph(!showIntersectionsOnGraph)}
+                  aria-pressed={showIntersectionsOnGraph}
+                  className="text-[10px] font-bold hover:underline"
+                  style={{ color: showIntersectionsOnGraph ? palette.accent : palette.textMuted }}
+                >
+                  {showIntersectionsOnGraph ? 'Intersections: On' : 'Intersections: Off'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDataDrawerTab('equations')}
+                className="text-[10px] font-bold hover:underline"
+                style={{ color: palette.accent }}
+              >
+                Edit
+              </button>
+            </div>
           </div>
           <ul className="space-y-1">
-            {legendEquations.map((eq) => (
-              <li key={eq.id} className="flex items-center gap-2">
-                <svg width="24" height="10" className="shrink-0" aria-hidden="true">
-                  <line
-                    x1="1"
-                    y1="5"
-                    x2="23"
-                    y2="5"
-                    stroke={eq.color}
-                    strokeWidth="2.4"
-                    strokeDasharray={equationLineDashArray(eq.lineStyle, 2)}
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <span className="min-w-0 truncate">
-                  {eq.label ? (
-                    <span className="font-bold">
-                      {eq.label}:{' '}
-                    </span>
-                  ) : null}
-                  <KatexFormula
-                    latex={equationToLatex(eq.expression)}
-                    fallbackText={eq.expression}
-                    className="text-[12px]"
-                  />
-                </span>
-              </li>
-            ))}
+            {legendEquations.map((eq) => {
+              const parsed = parseEquation(eq.expression, eq.angleUnit);
+              const ineqParsed = parsed.ok && parsed.kind === 'inequality' ? parsed : null;
+              const effectiveDash = ineqParsed
+                ? ineqParsed.strict
+                  ? equationLineDashArray('dashed', 2)
+                  : undefined
+                : equationLineDashArray(eq.lineStyle, 2);
+              const shadeNote = ineqParsed
+                ? eq.inequalityShadeMode === 'unwanted'
+                  ? 'Unwanted shaded'
+                  : 'Required shaded'
+                : null;
+
+              return (
+                <li key={eq.id} className="flex items-start gap-2">
+                  <svg width="24" height="12" className="mt-0.5 shrink-0" aria-hidden="true">
+                    {ineqParsed && (
+                      <rect
+                        x="1"
+                        y="1"
+                        width="22"
+                        height="9"
+                        fill={eq.color}
+                        fillOpacity={eq.inequalityShadeMode === 'unwanted' ? 0.14 : 0.25}
+                      />
+                    )}
+                    <line
+                      x1="1"
+                      y1="5"
+                      x2="23"
+                      y2="5"
+                      stroke={eq.color}
+                      strokeWidth="2.4"
+                      strokeDasharray={effectiveDash}
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate">
+                      {eq.label ? (
+                        <span className="font-bold">
+                          {eq.label}:{' '}
+                        </span>
+                      ) : null}
+                      <KatexFormula
+                        latex={equationToLatex(eq.expression)}
+                        fallbackText={eq.expression}
+                        className="text-[12px]"
+                      />
+                    </div>
+                    {ineqParsed && shadeNote && (
+                      <div className="text-[10px]" style={{ color: palette.textMuted }}>
+                        {ineqParsed.strict ? 'Dashed (< / >)' : 'Solid (≤ / ≥)'} · {shadeNote}
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
             {showTableJoinInLegend && page.dataTable && (
               <li className="flex items-center gap-2">
                 <svg width="24" height="10" className="shrink-0" aria-hidden="true">

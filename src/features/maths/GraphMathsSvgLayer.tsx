@@ -1,5 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  analyseEquation,
+  computeTangentAndNormal,
+  computeTwoPointGradient,
+  formatExactOrApprox,
+  formatPointText,
+} from '../../core/analysis';
+import { solveSimultaneousPair } from '../../core/solver';
+import {
   graphToMm,
   gridMmToPageMm,
   mmToGraph,
@@ -9,19 +17,22 @@ import {
   type GraphPoint,
 } from '../../core/coordinates';
 import {
+  buildInequalityShadingGeometry,
+  equationLineDashArray,
+  parseEquation,
+  sampleEquationGeometry,
+  sampleEquationSegments,
+} from '../../core/equations';
+import { buildTransformedEquationText } from '../../core/transformations';
+import {
+  computeVisibleGraphRange,
   formatCleanNumber,
   formatScaleShort,
   formatVisibleRangePair,
   generateAxisTicks,
   snapGraphPointToGrid,
   snapMmToGridline,
-  computeVisibleGraphRange,
 } from '../../core/scalesAndAxes';
-import {
-  equationLineDashArray,
-  parseEquation,
-  sampleEquationSegments,
-} from '../../core/equations';
 import type { ThemePalette } from '../../core/themes';
 import type {
   EquationObject,
@@ -68,6 +79,22 @@ type DragState =
       previewX: number;
       previewY: number;
       moved: boolean;
+    }
+  | {
+      kind: 'trace';
+      pointerId: number;
+    }
+  | {
+      kind: 'gradient-p1';
+      pointerId: number;
+    }
+  | {
+      kind: 'gradient-p2';
+      pointerId: number;
+    }
+  | {
+      kind: 'tangent';
+      pointerId: number;
     };
 
 function buildStraightSvgPath(pts: ReadonlyArray<{ xPx: number; yPx: number }>): string {
@@ -124,9 +151,28 @@ export function GraphMathsSvgLayer({
   const addPlottedPoint = useAppStore((s) => s.addPlottedPoint);
   const updatePlottedPoint = useAppStore((s) => s.updatePlottedPoint);
 
+  // Day 8 store selectors & actions
+  const selectedAnalysisEquationId = useAppStore((s) => s.selectedAnalysisEquationId);
+  const showAnalysisMarkersOnGraph = useAppStore((s) => s.showAnalysisMarkersOnGraph);
+  const analysisHiddenItems = useAppStore((s) => s.analysisHiddenItems);
+  const traceState = useAppStore((s) => s.traceState);
+  const setTraceState = useAppStore((s) => s.setTraceState);
+  const gradientToolState = useAppStore((s) => s.gradientToolState);
+  const setGradientToolState = useAppStore((s) => s.setGradientToolState);
+  const tangentToolState = useAppStore((s) => s.tangentToolState);
+  const setTangentToolState = useAppStore((s) => s.setTangentToolState);
+
+  // Day 9 store selectors
+  const showIntersectionsOnGraph = useAppStore((s) => s.showIntersectionsOnGraph);
+  const solverOverlay = useAppStore((s) => s.solverOverlay);
+
+  // Day 10 Transformation Lab live preview
+  const transformationLab = useAppStore((s) => s.transformationLab);
+
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [hoverPointPreview, setHoverPointPreview] = useState<GraphPoint | null>(null);
+  const [hoverGradientP2, setHoverGradientP2] = useState<GraphPoint | null>(null);
   const [hoveredTarget, setHoveredTarget] = useState<'x-axis' | 'y-axis' | 'origin' | null>(null);
 
   const { config } = page;
@@ -171,6 +217,32 @@ export function GraphMathsSvgLayer({
     [sourceObjects],
   );
 
+  const parsedEquations = useMemo(
+    () =>
+      equations.map((eq) => ({
+        eq,
+        parsed: parseEquation(eq.expression, eq.angleUnit),
+      })),
+    [equations],
+  );
+
+  const activeAnalysisEquation = useMemo(
+    () =>
+      equations.find((e) => e.id === selectedAnalysisEquationId) ??
+      equations[0] ??
+      null,
+    [equations, selectedAnalysisEquationId],
+  );
+
+  const activeAnalysis = useMemo(() => {
+    if (!activeAnalysisEquation || !showAnalysisMarkersOnGraph) return null;
+    return {
+      equation: activeAnalysisEquation,
+      result: analyseEquation(activeAnalysisEquation.expression, activeAnalysisEquation.angleUnit),
+      hiddenMap: analysisHiddenItems[activeAnalysisEquation.id] ?? {},
+    };
+  }, [activeAnalysisEquation, analysisHiddenItems, showAnalysisMarkersOnGraph]);
+
   const xTicks = useMemo(
     () => (config.showAxes ? generateAxisTicks('x', effectiveConfig, view) : []),
     [config.showAxes, effectiveConfig, view],
@@ -184,6 +256,60 @@ export function GraphMathsSvgLayer({
     () => computeVisibleGraphRange(effectiveConfig),
     [effectiveConfig],
   );
+
+  // Day 9: Pairwise curve intersections + solver overlay points
+  const intersectionHighlights = useMemo(() => {
+    const pts: Array<{
+      x: number;
+      y: number;
+      label: string;
+      isOverlay: boolean;
+    }> = [];
+
+    const pushUnique = (x: number, y: number, label: string, isOverlay: boolean) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (
+        x < visibleRange.xMin - 0.5 ||
+        x > visibleRange.xMax + 0.5 ||
+        y < visibleRange.yMin - 0.5 ||
+        y > visibleRange.yMax + 0.5
+      ) {
+        return;
+      }
+      if (!pts.some((p) => Math.hypot(p.x - x, p.y - y) < 1e-4)) {
+        pts.push({ x, y, label, isOverlay });
+      }
+    };
+
+    if (showIntersectionsOnGraph && parsedEquations.length >= 2) {
+      const intersectable = parsedEquations
+        .filter(
+          ({ parsed }) =>
+            parsed.ok && parsed.kind !== 'inequality' && parsed.kind !== 'parametric',
+        )
+        .slice(0, 10);
+      for (let i = 0; i < intersectable.length; i++) {
+        for (let j = i + 1; j < intersectable.length; j++) {
+          const res = solveSimultaneousPair(
+            intersectable[i].eq.expression,
+            intersectable[j].eq.expression,
+            intersectable[i].eq.angleUnit,
+            visibleRange,
+          );
+          if (!res.valid) continue;
+          for (const pt of res.intersections) {
+            pushUnique(pt.x, pt.y, formatPointText(pt), false);
+          }
+        }
+      }
+    }
+
+    for (const pt of solverOverlay.points) {
+      pushUnique(pt.x, pt.y, pt.label ?? formatPointText(pt), true);
+    }
+
+    return pts;
+  }, [equations, showIntersectionsOnGraph, solverOverlay.points, visibleRange]);
 
   // Paper sheet screen rectangle for clipping SVG safely to paper
   const sheetTL = mmToScreen({ xMm: 0, yMm: 0 }, view);
@@ -234,6 +360,12 @@ export function GraphMathsSvgLayer({
     view,
   );
 
+  const graphToScreen = (pt: GraphPoint) =>
+    mmToScreen(
+      gridMmToPageMm(graphToMm(pt, coordSpace), config.gridOffsetXmm, config.gridOffsetYmm),
+      view,
+    );
+
   const clientToPageAndGridMm = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return null;
@@ -261,6 +393,169 @@ export function GraphMathsSvgLayer({
     };
   };
 
+  // Snap pointer onto nearest visible curve (or preferred equationId if set)
+  const findNearestCurveSample = (
+    rawGraph: GraphPoint,
+    screenPt: { xPx: number; yPx: number },
+    preferredEqId: string | null,
+    maxDistPx?: number,
+  ): { equationId: string; x: number; y: number; distPx: number } | null => {
+    const candidates = preferredEqId
+      ? parsedEquations.filter((item) => item.eq.id === preferredEqId)
+      : parsedEquations;
+    const pool = candidates.length > 0 ? candidates : parsedEquations;
+    if (pool.length === 0) return null;
+
+    let best: { equationId: string; x: number; y: number; distPx: number } | null = null;
+    for (const { eq, parsed } of pool) {
+      if (!parsed.ok) continue;
+      if (parsed.kind === 'vertical-x') {
+        const s = graphToScreen({ x: parsed.xConstant, y: rawGraph.y });
+        const d = Math.abs(s.xPx - screenPt.xPx);
+        if (maxDistPx === undefined || d <= maxDistPx) {
+          if (!best || d < best.distPx) {
+            best = {
+              equationId: eq.id,
+              x: parsed.xConstant,
+              y: Number(rawGraph.y.toFixed(3)),
+              distPx: d,
+            };
+          }
+        }
+        continue;
+      }
+
+      if (parsed.kind === 'circle') {
+        const both = parsed.evaluateBothY(rawGraph.x);
+        if (!both) continue;
+        for (const yVal of both) {
+          const s = graphToScreen({ x: rawGraph.x, y: yVal });
+          const d = Math.hypot(s.xPx - screenPt.xPx, s.yPx - screenPt.yPx);
+          if (maxDistPx === undefined || d <= maxDistPx) {
+            if (!best || d < best.distPx) {
+              best = {
+                equationId: eq.id,
+                x: Number(rawGraph.x.toFixed(3)),
+                y: Number(yVal.toFixed(4)),
+                distPx: d,
+              };
+            }
+          }
+        }
+        continue;
+      }
+
+      if (parsed.kind === 'parametric') {
+        const steps = 160;
+        for (let i = 0; i <= steps; i++) {
+          const t = parsed.tMin + ((parsed.tMax - parsed.tMin) * i) / steps;
+          const pt = parsed.evaluateParametric(t);
+          if (!pt) continue;
+          const s = graphToScreen(pt);
+          const d = Math.hypot(s.xPx - screenPt.xPx, s.yPx - screenPt.yPx);
+          if (maxDistPx === undefined || d <= maxDistPx) {
+            if (!best || d < best.distPx) {
+              best = {
+                equationId: eq.id,
+                x: Number(pt.x.toFixed(3)),
+                y: Number(pt.y.toFixed(4)),
+                distPx: d,
+              };
+            }
+          }
+        }
+        continue;
+      }
+
+      const yVal = parsed.evaluateY(rawGraph.x);
+      if (yVal === null || !Number.isFinite(yVal)) continue;
+      const s = graphToScreen({ x: rawGraph.x, y: yVal });
+      const d = Math.hypot(s.xPx - screenPt.xPx, s.yPx - screenPt.yPx);
+      if (maxDistPx === undefined || d <= maxDistPx) {
+        if (!best || d < best.distPx) {
+          best = {
+            equationId: eq.id,
+            x: Number(rawGraph.x.toFixed(3)),
+            y: Number(yVal.toFixed(4)),
+            distPx: d,
+          };
+        }
+      }
+    }
+    return best;
+  };
+
+  // Resolve a gradient tool point: plotted point -> curve near grid -> grid snap -> raw
+  const resolveGradientPoint = (
+    gridMm: { xMm: number; yMm: number },
+    screenPt: { xPx: number; yPx: number },
+    altNoSnap: boolean,
+  ): GraphPoint => {
+    const raw = mmToGraph(gridMm, coordSpace);
+
+    // 1. Snap to any existing plotted point within 12 px
+    for (const pt of points) {
+      const s = graphToScreen({ x: pt.x, y: pt.y });
+      if (Math.hypot(s.xPx - screenPt.xPx, s.yPx - screenPt.yPx) <= 12) {
+        return { x: pt.x, y: pt.y };
+      }
+    }
+
+    if (altNoSnap || gradientToolState.snapMode === 'free') {
+      return { x: Number(raw.x.toFixed(2)), y: Number(raw.y.toFixed(2)) };
+    }
+
+    const snappedGrid = snapGraphPointToGrid(raw, effectiveConfig);
+
+    // 2. If curve-or-grid mode and near a curve (< 16 px), snap onto the curve at the grid-snapped X (if close) or raw X
+    if (gradientToolState.snapMode === 'curve-or-grid' && parsedEquations.length > 0) {
+      const targetEqId = gradientToolState.equationId ?? activeAnalysisEquation?.id ?? null;
+      const curveHit = findNearestCurveSample(raw, screenPt, targetEqId, 18);
+      if (curveHit) {
+        const entry = parsedEquations.find((e) => e.eq.id === curveHit.equationId);
+        if (entry && entry.parsed.ok && entry.parsed.kind !== 'vertical-x') {
+          const snappedScreenX = graphToScreen({ x: snappedGrid.x, y: raw.y }).xPx;
+          if (Math.abs(snappedScreenX - screenPt.xPx) <= 9) {
+            const yAtSnapped = entry.parsed.evaluateY(snappedGrid.x);
+            if (yAtSnapped !== null && Number.isFinite(yAtSnapped)) {
+              return { x: snappedGrid.x, y: Number(yAtSnapped.toFixed(4)) };
+            }
+          }
+        }
+        return { x: curveHit.x, y: curveHit.y };
+      }
+    }
+
+    return snappedGrid;
+  };
+
+  const resolveTangentTargetEquation = (): EquationObject | null => {
+    const byTangentId = equations.find((e) => e.id === tangentToolState.equationId);
+    if (byTangentId) return byTangentId;
+    if (activeAnalysisEquation) return activeAnalysisEquation;
+    return equations[0] ?? null;
+  };
+
+  const resolveTangentX = (
+    eq: EquationObject,
+    rawGraph: GraphPoint,
+    screenPt: { xPx: number; yPx: number },
+    altNoSnap: boolean,
+  ): number => {
+    const parsed = parseEquation(eq.expression, eq.angleUnit);
+    if (parsed.ok && parsed.kind === 'vertical-x') {
+      return parsed.xConstant;
+    }
+    if (!altNoSnap) {
+      const snappedGrid = snapGraphPointToGrid(rawGraph, effectiveConfig);
+      const snappedScreenX = graphToScreen({ x: snappedGrid.x, y: rawGraph.y }).xPx;
+      if (Math.abs(snappedScreenX - screenPt.xPx) <= 8) {
+        return snappedGrid.x;
+      }
+    }
+    return Number(rawGraph.x.toFixed(3));
+  };
+
   const disablePointerLayer = activeTool === 'hand' || spacePanActive;
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -273,6 +568,74 @@ export function GraphMathsSvgLayer({
       e.stopPropagation();
       const pt = computePlotCoord(coords.gridMm, e.altKey);
       addPlottedPoint(page.id, { x: pt.x, y: pt.y });
+      return;
+    }
+
+    if (activeTool === 'trace') {
+      if (!isInsideGridMm(coords.gridMm)) return;
+      e.stopPropagation();
+      const raw = mmToGraph(coords.gridMm, coordSpace);
+      const preferredId =
+        equations.some((eq) => eq.id === traceState.equationId)
+          ? traceState.equationId
+          : activeAnalysisEquation?.id ?? null;
+      const hit = findNearestCurveSample(raw, coords.screenPt, preferredId);
+      if (hit) {
+        setTraceState({
+          equationId: hit.equationId,
+          x: hit.x,
+          y: hit.y,
+          pinned: true,
+        });
+      }
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDragState({ kind: 'trace', pointerId: e.pointerId });
+      return;
+    }
+
+    if (activeTool === 'gradient') {
+      if (!isInsideGridMm(coords.gridMm)) return;
+      e.stopPropagation();
+      const pt = resolveGradientPoint(coords.gridMm, coords.screenPt, e.altKey);
+      if (!gradientToolState.p1 || (gradientToolState.p1 && gradientToolState.p2)) {
+        setGradientToolState({
+          p1: pt,
+          p2: null,
+          visible: true,
+        });
+        setHoverGradientP2(pt);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragState({ kind: 'gradient-p2', pointerId: e.pointerId });
+      } else {
+        setGradientToolState({
+          p2: pt,
+          visible: true,
+        });
+        setHoverGradientP2(null);
+      }
+      return;
+    }
+
+    if (activeTool === 'tangent') {
+      if (!isInsideGridMm(coords.gridMm)) return;
+      e.stopPropagation();
+      const raw = mmToGraph(coords.gridMm, coordSpace);
+      const preferred = resolveTangentTargetEquation();
+      // If multiple visible equations exist and user clicks directly near another curve, switch to it
+      const nearAny = findNearestCurveSample(raw, coords.screenPt, null, 18);
+      const targetEq =
+        nearAny
+          ? equations.find((eq) => eq.id === nearAny.equationId) ?? preferred
+          : preferred;
+      if (!targetEq) return;
+
+      const x0 = resolveTangentX(targetEq, raw, coords.screenPt, e.altKey);
+      setTangentToolState({
+        equationId: targetEq.id,
+        x: x0,
+      });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDragState({ kind: 'tangent', pointerId: e.pointerId });
       return;
     }
 
@@ -294,9 +657,38 @@ export function GraphMathsSvgLayer({
       } else {
         setHoverPointPreview(null);
       }
+
+      if (activeTool === 'trace' && !disablePointerLayer && !dragState && !traceState.pinned) {
+        const raw = mmToGraph(coords.gridMm, coordSpace);
+        const preferredId =
+          equations.some((eq) => eq.id === traceState.equationId)
+            ? traceState.equationId
+            : activeAnalysisEquation?.id ?? null;
+        const hit = findNearestCurveSample(raw, coords.screenPt, preferredId);
+        if (hit) {
+          setTraceState({
+            equationId: hit.equationId,
+            x: hit.x,
+            y: hit.y,
+          });
+        }
+      }
+
+      if (
+        activeTool === 'gradient' &&
+        !disablePointerLayer &&
+        !dragState &&
+        gradientToolState.p1 &&
+        !gradientToolState.p2
+      ) {
+        setHoverGradientP2(resolveGradientPoint(coords.gridMm, coords.screenPt, e.altKey));
+      } else if (!dragState) {
+        setHoverGradientP2(null);
+      }
     } else {
       onCursorGraphChange?.(null);
       setHoverPointPreview(null);
+      if (!dragState) setHoverGradientP2(null);
     }
 
     if (!dragState || dragState.pointerId !== e.pointerId) return;
@@ -322,6 +714,34 @@ export function GraphMathsSvgLayer({
         previewY: pt.y,
         moved: true,
       });
+    } else if (dragState.kind === 'trace') {
+      const raw = mmToGraph(coords.gridMm, coordSpace);
+      const preferredId =
+        equations.some((eq) => eq.id === traceState.equationId)
+          ? traceState.equationId
+          : activeAnalysisEquation?.id ?? null;
+      const hit = findNearestCurveSample(raw, coords.screenPt, preferredId);
+      if (hit) {
+        setTraceState({
+          equationId: hit.equationId,
+          x: hit.x,
+          y: hit.y,
+          pinned: true,
+        });
+      }
+    } else if (dragState.kind === 'gradient-p1') {
+      const pt = resolveGradientPoint(coords.gridMm, coords.screenPt, e.altKey);
+      setGradientToolState({ p1: pt, visible: true });
+    } else if (dragState.kind === 'gradient-p2') {
+      const pt = resolveGradientPoint(coords.gridMm, coords.screenPt, e.altKey);
+      setHoverGradientP2(pt);
+    } else if (dragState.kind === 'tangent') {
+      const targetEq = resolveTangentTargetEquation();
+      if (targetEq) {
+        const raw = mmToGraph(coords.gridMm, coordSpace);
+        const x0 = resolveTangentX(targetEq, raw, coords.screenPt, e.altKey);
+        setTangentToolState({ equationId: targetEq.id, x: x0 });
+      }
     }
   };
 
@@ -369,6 +789,19 @@ export function GraphMathsSvgLayer({
           'Move plotted point',
         );
       }
+    } else if (dragState.kind === 'gradient-p2') {
+      const coords = clientToPageAndGridMm(e.clientX, e.clientY);
+      const p1 = gradientToolState.p1;
+      if (coords && p1) {
+        const candidate = resolveGradientPoint(coords.gridMm, coords.screenPt, e.altKey);
+        const s1 = graphToScreen(p1);
+        const s2 = graphToScreen(candidate);
+        // If user dragged > 8 px, commit P2 right away; otherwise keep P1 waiting for 2nd click!
+        if (Math.hypot(s2.xPx - s1.xPx, s2.yPx - s1.yPx) > 8) {
+          setGradientToolState({ p2: candidate, visible: true });
+          setHoverGradientP2(null);
+        }
+      }
     }
 
     setDragState(null);
@@ -394,18 +827,9 @@ export function GraphMathsSvgLayer({
   const placeYLabelsRight =
     effectiveOrigin.x < 18 && config.gridWidthMm - effectiveOrigin.x > 24;
 
-  const hoverScreen = hoverPointPreview
-    ? mmToScreen(
-        gridMmToPageMm(
-          graphToMm(hoverPointPreview, coordSpace),
-          config.gridOffsetXmm,
-          config.gridOffsetYmm,
-        ),
-        view,
-      )
-    : null;
+  const hoverScreen = hoverPointPreview ? graphToScreen(hoverPointPreview) : null;
 
-  // Paper top-margin metadata readout position (placed cleanly above the grid & arrow tip)
+  // Paper top-margin metadata readout position
   const marginHeaderPos = mmToScreen(
     {
       xMm: config.gridOffsetXmm,
@@ -421,46 +845,103 @@ export function GraphMathsSvgLayer({
   const gridHeightPx = Math.max(0, gridBR.yPx - gridTL.yPx);
   const curveStrokePx = Math.max(1.8, Math.min(3.4, 0.55 * scaleToCssPx));
 
-  const equationPaths = useMemo(() => {
+  const equationRenderItems = useMemo(() => {
     const out: Array<{
       id: string;
       color: string;
       dashArray?: string;
       paths: string[];
+      endpoints: Array<{ xPx: number; yPx: number; inclusive: boolean }>;
+      inequalityShade?: {
+        shadeMode: 'required' | 'unwanted';
+        fillPaths: string[];
+        evenOdd: boolean;
+      };
     }> = [];
 
-    for (const eq of equations) {
-      const parsed = parseEquation(eq.expression, eq.angleUnit);
+    const toScreenPt = (pt: { x: number; y: number }) =>
+      mmToScreen(
+        gridMmToPageMm(
+          graphToMm(pt, coordSpace),
+          config.gridOffsetXmm,
+          config.gridOffsetYmm,
+        ),
+        view,
+      );
+
+    for (const { eq, parsed } of parsedEquations) {
       if (!parsed.ok) continue;
-      const segments = sampleEquationSegments(
+      const geom = sampleEquationGeometry(
         parsed,
         visibleRange.xMin,
         visibleRange.xMax,
         visibleRange.yMin,
         visibleRange.yMax,
-        480,
+        520,
       );
       const paths: string[] = [];
-      for (const seg of segments) {
+      for (const seg of geom.segments) {
         if (seg.length < 2) continue;
-        const screenPts = seg.map((pt) =>
-          mmToScreen(
-            gridMmToPageMm(
-              graphToMm({ x: pt.x, y: pt.y }, coordSpace),
-              config.gridOffsetXmm,
-              config.gridOffsetYmm,
-            ),
-            view,
-          ),
-        );
-        paths.push(buildStraightSvgPath(screenPts));
+        const screenPts = seg.map(toScreenPt);
+        const rawPath = buildStraightSvgPath(screenPts);
+        paths.push(geom.closedLoop ? `${rawPath} Z` : rawPath);
       }
-      if (paths.length > 0) {
+
+      const endpoints = geom.endpoints.map((ep) => {
+        const s = toScreenPt({ x: ep.x, y: ep.y });
+        return { xPx: s.xPx, yPx: s.yPx, inclusive: ep.inclusive };
+      });
+
+      let inequalityShade:
+        | { shadeMode: 'required' | 'unwanted'; fillPaths: string[]; evenOdd: boolean }
+        | undefined;
+      let effectiveDashArray = equationLineDashArray(eq.lineStyle, curveStrokePx);
+
+      if (parsed.kind === 'inequality') {
+        // Strict inequalities (< or >) always use dashed boundary; <= and >= always use solid boundary
+        effectiveDashArray = parsed.strict
+          ? equationLineDashArray('dashed', curveStrokePx)
+          : undefined;
+        const shadeMode = eq.inequalityShadeMode ?? 'required';
+        const shadeGeom = buildInequalityShadingGeometry(
+          parsed,
+          shadeMode,
+          visibleRange.xMin,
+          visibleRange.xMax,
+          visibleRange.yMin,
+          visibleRange.yMax,
+          320,
+        );
+        if (shadeGeom.useEvenOddGridCutout) {
+          const outer = shadeGeom.useEvenOddGridCutout.outerRect.map(toScreenPt);
+          const inner = shadeGeom.useEvenOddGridCutout.innerCircle.map(toScreenPt);
+          inequalityShade = {
+            shadeMode,
+            fillPaths: [`${buildStraightSvgPath(outer)} Z ${buildStraightSvgPath(inner)} Z`],
+            evenOdd: true,
+          };
+        } else {
+          const fillPaths = shadeGeom.polygons
+            .filter((poly) => poly.length >= 3)
+            .map((poly) => `${buildStraightSvgPath(poly.map(toScreenPt))} Z`);
+          if (fillPaths.length > 0) {
+            inequalityShade = {
+              shadeMode,
+              fillPaths,
+              evenOdd: false,
+            };
+          }
+        }
+      }
+
+      if (paths.length > 0 || endpoints.length > 0 || inequalityShade) {
         out.push({
           id: eq.id,
           color: eq.color,
-          dashArray: equationLineDashArray(eq.lineStyle, curveStrokePx),
+          dashArray: effectiveDashArray,
           paths,
+          endpoints,
+          inequalityShade,
         });
       }
     }
@@ -470,7 +951,87 @@ export function GraphMathsSvgLayer({
     config.gridOffsetYmm,
     coordSpace,
     curveStrokePx,
-    equations,
+    parsedEquations,
+    view,
+    visibleRange.xMax,
+    visibleRange.xMin,
+    visibleRange.yMax,
+    visibleRange.yMin,
+  ]);
+
+  // Day 10: Transformation Laboratory live curves (faint original + vivid transformed)
+  const transformationPreview = useMemo(() => {
+    if (!transformationLab.activePreview) return null;
+    const origParsed = parseEquation(
+      transformationLab.baseExpression,
+      transformationLab.angleUnit,
+    );
+    if (!origParsed.ok) return null;
+
+    const built = buildTransformedEquationText(
+      transformationLab.baseExpression,
+      transformationLab.a,
+      transformationLab.h,
+      transformationLab.k,
+      transformationLab.angleUnit,
+    );
+    if (!built.ok) return null;
+    const transParsed = parseEquation(
+      built.transformedEquation,
+      transformationLab.angleUnit,
+    );
+    if (!transParsed.ok) return null;
+
+    const toScreenPaths = (segs: Array<Array<{ x: number; y: number }>>) =>
+      segs
+        .filter((s) => s.length >= 2)
+        .map((seg) =>
+          buildStraightSvgPath(
+            seg.map((pt) =>
+              mmToScreen(
+                gridMmToPageMm(
+                  graphToMm(pt, coordSpace),
+                  config.gridOffsetXmm,
+                  config.gridOffsetYmm,
+                ),
+                view,
+              ),
+            ),
+          ),
+        );
+
+    const origSegs = sampleEquationSegments(
+      origParsed,
+      visibleRange.xMin,
+      visibleRange.xMax,
+      visibleRange.yMin,
+      visibleRange.yMax,
+      440,
+    );
+    const transSegs = sampleEquationSegments(
+      transParsed,
+      visibleRange.xMin,
+      visibleRange.xMax,
+      visibleRange.yMin,
+      visibleRange.yMax,
+      440,
+    );
+
+    return {
+      originalPaths: toScreenPaths(origSegs),
+      transformedPaths: toScreenPaths(transSegs),
+      symbolicForm: built.symbolicForm,
+    };
+  }, [
+    config.gridOffsetXmm,
+    config.gridOffsetYmm,
+    coordSpace,
+    transformationLab.a,
+    transformationLab.activePreview,
+    transformationLab.angleUnit,
+    transformationLab.baseExpression,
+    transformationLab.h,
+    transformationLab.k,
     view,
     visibleRange.xMax,
     visibleRange.xMin,
@@ -482,7 +1043,6 @@ export function GraphMathsSvgLayer({
     const dt = page.dataTable;
     if (!dt || !dt.joinVisible || dt.joinMode === 'none') return [];
 
-    // Break runs across undefined/non-finite rows so undefined points are never joined
     const runs: Array<Array<{ x: number; y: number }>> = [];
     let currentRun: Array<{ x: number; y: number }> = [];
     for (const row of dt.rows) {
@@ -518,6 +1078,155 @@ export function GraphMathsSvgLayer({
     view,
   ]);
 
+  // Compute Tangent & Normal geometry when active
+  const tangentEquationObj = useMemo(
+    () =>
+      equations.find((e) => e.id === tangentToolState.equationId) ??
+      activeAnalysisEquation ??
+      equations[0] ??
+      null,
+    [activeAnalysisEquation, equations, tangentToolState.equationId],
+  );
+
+  const tangentGeometry = useMemo(() => {
+    if (!tangentEquationObj || tangentToolState.x === null) return null;
+    if (!tangentToolState.showTangent && !tangentToolState.showNormal) return null;
+    const computed = computeTangentAndNormal(
+      tangentEquationObj.expression,
+      tangentEquationObj.angleUnit,
+      tangentToolState.x,
+      config.scaleX,
+      config.scaleY,
+    );
+    if (!computed.ok) return null;
+
+    const xSpan = Math.max(1, visibleRange.xMax - visibleRange.xMin);
+    const ySpan = Math.max(1, visibleRange.yMax - visibleRange.yMin);
+    const extXMin = visibleRange.xMin - xSpan * 0.5;
+    const extXMax = visibleRange.xMax + xSpan * 0.5;
+    const extYMin = visibleRange.yMin - ySpan * 0.5;
+    const extYMax = visibleRange.yMax + ySpan * 0.5;
+
+    const ptScreen = graphToScreen(computed.point);
+
+    let tangentLine: { a: { xPx: number; yPx: number }; b: { xPx: number; yPx: number } } | null =
+      null;
+    if (tangentToolState.showTangent) {
+      if (computed.tangentIsVertical || computed.tangentSlope === null) {
+        tangentLine = {
+          a: graphToScreen({ x: computed.point.x, y: extYMin }),
+          b: graphToScreen({ x: computed.point.x, y: extYMax }),
+        };
+      } else {
+        const m = computed.tangentSlope;
+        const c = computed.point.y - m * computed.point.x;
+        tangentLine = {
+          a: graphToScreen({ x: extXMin, y: m * extXMin + c }),
+          b: graphToScreen({ x: extXMax, y: m * extXMax + c }),
+        };
+      }
+    }
+
+    let normalLine: { a: { xPx: number; yPx: number }; b: { xPx: number; yPx: number } } | null =
+      null;
+    if (tangentToolState.showNormal) {
+      if (computed.normalIsVertical || computed.normalSlope === null) {
+        normalLine = {
+          a: graphToScreen({ x: computed.point.x, y: extYMin }),
+          b: graphToScreen({ x: computed.point.x, y: extYMax }),
+        };
+      } else {
+        const m = computed.normalSlope;
+        const c = computed.point.y - m * computed.point.x;
+        normalLine = {
+          a: graphToScreen({ x: extXMin, y: m * extXMin + c }),
+          b: graphToScreen({ x: extXMax, y: m * extXMax + c }),
+        };
+      }
+    }
+
+    // Visual perpendicular square glyph ONLY when scales are equal
+    let rightAnglePath: string | null = null;
+    if (
+      computed.scalesEqual &&
+      tangentLine &&
+      normalLine &&
+      tangentToolState.showTangent &&
+      tangentToolState.showNormal
+    ) {
+      const tdx = tangentLine.b.xPx - tangentLine.a.xPx;
+      const tdy = tangentLine.b.yPx - tangentLine.a.yPx;
+      const tLen = Math.hypot(tdx, tdy) || 1;
+      const ux = (tdx / tLen) * 10;
+      const uy = (tdy / tLen) * 10;
+
+      const ndx = normalLine.b.xPx - normalLine.a.xPx;
+      const ndy = normalLine.b.yPx - normalLine.a.yPx;
+      const nLen = Math.hypot(ndx, ndy) || 1;
+      const vx = (ndx / nLen) * 10;
+      const vy = (ndy / nLen) * 10;
+
+      rightAnglePath = `M ${(ptScreen.xPx + ux).toFixed(1)} ${(ptScreen.yPx + uy).toFixed(1)} L ${(ptScreen.xPx + ux + vx).toFixed(1)} ${(ptScreen.yPx + uy + vy).toFixed(1)} L ${(ptScreen.xPx + vx).toFixed(1)} ${(ptScreen.yPx + vy).toFixed(1)}`;
+    }
+
+    return {
+      computed,
+      ptScreen,
+      tangentLine,
+      normalLine,
+      rightAnglePath,
+    };
+  }, [
+    config.scaleX,
+    config.scaleY,
+    coordSpace,
+    tangentEquationObj,
+    tangentToolState.showNormal,
+    tangentToolState.showTangent,
+    tangentToolState.x,
+    view,
+    visibleRange.xMax,
+    visibleRange.xMin,
+    visibleRange.yMax,
+    visibleRange.yMin,
+  ]);
+
+  // Compute Trace crosshair geometry
+  const traceOverlay = useMemo(() => {
+    if (traceState.x === null || traceState.y === null || !traceState.equationId) return null;
+    const eq = equations.find((e) => e.id === traceState.equationId);
+    if (!eq) return null;
+    const pos = graphToScreen({ x: traceState.x, y: traceState.y });
+    return {
+      eq,
+      x: traceState.x,
+      y: traceState.y,
+      pos,
+    };
+  }, [coordSpace, equations, traceState.equationId, traceState.x, traceState.y, view]);
+
+  // Compute Gradient Triangle overlay
+  const gradientOverlay = useMemo(() => {
+    if (!gradientToolState.visible || !gradientToolState.p1) return null;
+    const p1 = gradientToolState.p1;
+    const p2 = gradientToolState.p2 ?? hoverGradientP2;
+    const s1 = graphToScreen(p1);
+    if (!p2) {
+      return { p1, s1, p2: null, s2: null, sCorner: null, result: null };
+    }
+    const s2 = graphToScreen(p2);
+    const corner: GraphPoint = { x: p2.x, y: p1.y };
+    const sCorner = graphToScreen(corner);
+    const result = computeTwoPointGradient(p1, p2);
+    return { p1, s1, p2, s2, sCorner, result };
+  }, [coordSpace, gradientToolState.p1, gradientToolState.p2, gradientToolState.visible, hoverGradientP2, view]);
+
+  const isAnalysisToolCursor =
+    activeTool === 'point' ||
+    activeTool === 'trace' ||
+    activeTool === 'gradient' ||
+    activeTool === 'tangent';
+
   return (
     <svg
       ref={svgRef}
@@ -526,7 +1235,7 @@ export function GraphMathsSvgLayer({
       className={`absolute inset-0 block h-full w-full ${
         disablePointerLayer
           ? 'pointer-events-none'
-          : activeTool === 'point'
+          : isAnalysisToolCursor
             ? 'cursor-crosshair'
             : hoveredTarget === 'x-axis'
               ? 'cursor-ns-resize'
@@ -541,7 +1250,7 @@ export function GraphMathsSvgLayer({
       onPointerUp={handleSvgPointerUp}
       onPointerCancel={handleSvgPointerUp}
       onPointerLeave={handleSvgPointerLeave}
-      aria-label="Cartesian axes, equations and plotted points layer"
+      aria-label="Cartesian axes, equations, analysis and plotted points layer"
     >
       <defs>
         <clipPath id={clipId}>
@@ -560,6 +1269,29 @@ export function GraphMathsSvgLayer({
             height={gridHeightPx}
           />
         </clipPath>
+        {equationRenderItems
+          .filter((item) => item.inequalityShade?.shadeMode === 'unwanted')
+          .map((item) => (
+            <pattern
+              key={`hatch-${item.id}`}
+              id={`unwanted-hatch-${item.id}`}
+              width="8"
+              height="8"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(45)"
+            >
+              <rect width="8" height="8" fill={item.color} fillOpacity={0.07} />
+              <line
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="8"
+                stroke={item.color}
+                strokeOpacity={0.38}
+                strokeWidth="2.2"
+              />
+            </pattern>
+          ))}
       </defs>
 
       <g clipPath={`url(#${clipId})`}>
@@ -591,12 +1323,10 @@ export function GraphMathsSvgLayer({
               strokeWidth={hoveredTarget === 'x-axis' ? axisLineWidthPx + 0.8 : axisLineWidthPx}
               strokeLinecap="butt"
             />
-            {/* X-axis positive arrowhead */}
             <polygon
               points={`${xAxisEnd.xPx},${originScreen.yPx} ${xAxisEnd.xPx - arrowLen},${originScreen.yPx - arrowHalfW} ${xAxisEnd.xPx - arrowLen},${originScreen.yPx + arrowHalfW}`}
               fill={hoveredTarget === 'x-axis' ? palette.accent : palette.axisColor}
             />
-            {/* X-axis name */}
             <text
               x={xAxisEnd.xPx - 2}
               y={originScreen.yPx + (placeXLabelsAbove ? -arrowHalfW - 6 : arrowHalfW + 13)}
@@ -620,12 +1350,10 @@ export function GraphMathsSvgLayer({
               strokeWidth={hoveredTarget === 'y-axis' ? axisLineWidthPx + 0.8 : axisLineWidthPx}
               strokeLinecap="butt"
             />
-            {/* Y-axis positive arrowhead */}
             <polygon
               points={`${originScreen.xPx},${yAxisEnd.yPx} ${originScreen.xPx - arrowHalfW},${yAxisEnd.yPx + arrowLen} ${originScreen.xPx + arrowHalfW},${yAxisEnd.yPx + arrowLen}`}
               fill={hoveredTarget === 'y-axis' ? palette.accent : palette.axisColor}
             />
-            {/* Y-axis name */}
             <text
               x={originScreen.xPx + (placeYLabelsRight ? arrowHalfW + 7 : -arrowHalfW - 7)}
               y={yAxisEnd.yPx + 11}
@@ -736,7 +1464,6 @@ export function GraphMathsSvgLayer({
             {/* Interactive axis drag hit targets (when Pointer tool active) */}
             {activeTool === 'interact' && !spacePanActive && (
               <>
-                {/* X-axis vertical drag strip */}
                 <line
                   x1={gridTL.xPx}
                   y1={originScreen.yPx}
@@ -760,8 +1487,6 @@ export function GraphMathsSvgLayer({
                     });
                   }}
                 />
-
-                {/* Y-axis horizontal drag strip */}
                 <line
                   x1={originScreen.xPx}
                   y1={gridTL.yPx}
@@ -785,8 +1510,6 @@ export function GraphMathsSvgLayer({
                     });
                   }}
                 />
-
-                {/* Origin intersection handle */}
                 <circle
                   cx={originScreen.xPx}
                   cy={originScreen.yPx}
@@ -815,21 +1538,85 @@ export function GraphMathsSvgLayer({
           </g>
         )}
 
-        {/* Equation curves & joined table lines clipped cleanly to grid */}
+        {/* Equation curves, inequality shading, piecewise endpoints, transformation preview & overlays */}
         <g clipPath={`url(#${gridClipId})`} style={{ pointerEvents: 'none' }}>
-          {equationPaths.map((item) =>
-            item.paths.map((d, segIdx) => (
-              <path
-                key={`${item.id}-seg-${segIdx}`}
-                d={d}
-                fill="none"
-                stroke={item.color}
-                strokeWidth={curveStrokePx}
-                strokeDasharray={item.dashArray}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            )),
+          {/* Inequality region shading (drawn underneath curves) */}
+          {equationRenderItems.map((item) =>
+            item.inequalityShade
+              ? item.inequalityShade.fillPaths.map((d, pIdx) => (
+                  <path
+                    key={`${item.id}-shade-${pIdx}`}
+                    d={d}
+                    fill={
+                      item.inequalityShade!.shadeMode === 'unwanted'
+                        ? `url(#unwanted-hatch-${item.id})`
+                        : item.color
+                    }
+                    fillOpacity={item.inequalityShade!.shadeMode === 'unwanted' ? 1 : 0.18}
+                    fillRule={item.inequalityShade!.evenOdd ? 'evenodd' : 'nonzero'}
+                    stroke="none"
+                  />
+                ))
+              : null,
+          )}
+
+          {/* Equation & boundary curves */}
+          {equationRenderItems.map((item) => (
+            <g key={item.id}>
+              {item.paths.map((d, segIdx) => (
+                <path
+                  key={`${item.id}-seg-${segIdx}`}
+                  d={d}
+                  fill="none"
+                  stroke={item.color}
+                  strokeWidth={curveStrokePx}
+                  strokeDasharray={item.dashArray}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ))}
+              {item.endpoints.map((ep, epIdx) => (
+                <circle
+                  key={`${item.id}-ep-${epIdx}`}
+                  cx={ep.xPx}
+                  cy={ep.yPx}
+                  r={4.2}
+                  fill={ep.inclusive ? item.color : palette.paperBg}
+                  stroke={item.color}
+                  strokeWidth={2}
+                />
+              ))}
+            </g>
+          ))}
+
+          {/* Day 10: Transformation Laboratory live curves (faint original + solid transformed) */}
+          {transformationPreview && (
+            <g>
+              {transformationPreview.originalPaths.map((d, idx) => (
+                <path
+                  key={`tr-orig-${idx}`}
+                  d={d}
+                  fill="none"
+                  stroke={palette.textMuted}
+                  strokeOpacity={0.5}
+                  strokeWidth={curveStrokePx}
+                  strokeDasharray="6 4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ))}
+              {transformationPreview.transformedPaths.map((d, idx) => (
+                <path
+                  key={`tr-new-${idx}`}
+                  d={d}
+                  fill="none"
+                  stroke={palette.accent}
+                  strokeWidth={curveStrokePx + 0.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ))}
+            </g>
           )}
 
           {page.dataTable &&
@@ -848,23 +1635,766 @@ export function GraphMathsSvgLayer({
                 strokeLinejoin="round"
               />
             ))}
+
+          {/* Day 8: Tangent & Normal lines */}
+          {tangentGeometry && (
+            <g>
+              {tangentGeometry.tangentLine && (
+                <line
+                  x1={tangentGeometry.tangentLine.a.xPx}
+                  y1={tangentGeometry.tangentLine.a.yPx}
+                  x2={tangentGeometry.tangentLine.b.xPx}
+                  y2={tangentGeometry.tangentLine.b.yPx}
+                  stroke="#0072B2"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                />
+              )}
+              {tangentGeometry.normalLine && (
+                <line
+                  x1={tangentGeometry.normalLine.a.xPx}
+                  y1={tangentGeometry.normalLine.a.yPx}
+                  x2={tangentGeometry.normalLine.b.xPx}
+                  y2={tangentGeometry.normalLine.b.yPx}
+                  stroke="#D55E00"
+                  strokeWidth={2}
+                  strokeDasharray="6 4"
+                  strokeLinecap="round"
+                />
+              )}
+              {tangentGeometry.rightAnglePath && (
+                <path
+                  d={tangentGeometry.rightAnglePath}
+                  fill="none"
+                  stroke={palette.axisColor}
+                  strokeWidth={1.4}
+                />
+              )}
+              <circle
+                cx={tangentGeometry.ptScreen.xPx}
+                cy={tangentGeometry.ptScreen.yPx}
+                r={5}
+                fill="#0072B2"
+                stroke={palette.paperBg}
+                strokeWidth={2}
+              />
+              <text
+                x={tangentGeometry.ptScreen.xPx + 9}
+                y={tangentGeometry.ptScreen.yPx - 9}
+                fill="#0072B2"
+                stroke={palette.paperBg}
+                strokeWidth={3.2}
+                paintOrder="stroke"
+                fontSize={11.5}
+                fontWeight={700}
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {`T ${formatPointText(tangentGeometry.computed.point)}`}
+              </text>
+            </g>
+          )}
+
+          {/* Day 8: Analysis feature markers (respecting individual hide/reveal toggles!) */}
+          {activeAnalysis && (() => {
+            const { equation, result, hiddenMap } = activeAnalysis;
+            const eqColor = equation.color;
+
+            if (result.kind === 'vertical') {
+              const xIntS = graphToScreen(result.xIntercept);
+              return !hiddenMap.xIntercept ? (
+                <g>
+                  <circle
+                    cx={xIntS.xPx}
+                    cy={xIntS.yPx}
+                    r={5}
+                    fill={palette.paperBg}
+                    stroke={eqColor}
+                    strokeWidth={2.4}
+                  />
+                  <text
+                    x={xIntS.xPx + 7}
+                    y={xIntS.yPx - 7}
+                    fill={eqColor}
+                    stroke={palette.paperBg}
+                    strokeWidth={3}
+                    paintOrder="stroke"
+                    fontSize={11}
+                    fontWeight={700}
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                  >
+                    {`x-int ${formatPointText(result.xIntercept)}`}
+                  </text>
+                </g>
+              ) : null;
+            }
+
+            if (result.kind === 'linear') {
+              const yS = graphToScreen(result.yIntercept);
+              const xS = result.xIntercept ? graphToScreen(result.xIntercept) : null;
+              return (
+                <g>
+                  {!hiddenMap.yIntercept && (
+                    <>
+                      <circle
+                        cx={yS.xPx}
+                        cy={yS.yPx}
+                        r={5}
+                        fill={palette.paperBg}
+                        stroke={eqColor}
+                        strokeWidth={2.4}
+                      />
+                      <text
+                        x={yS.xPx + 7}
+                        y={yS.yPx - 7}
+                        fill={eqColor}
+                        stroke={palette.paperBg}
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                        fontSize={11}
+                        fontWeight={700}
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {`y-int ${formatPointText(result.yIntercept)}`}
+                      </text>
+                    </>
+                  )}
+                  {!hiddenMap.xIntercept && xS && result.xIntercept && (
+                    <>
+                      <circle
+                        cx={xS.xPx}
+                        cy={xS.yPx}
+                        r={5}
+                        fill={palette.paperBg}
+                        stroke={eqColor}
+                        strokeWidth={2.4}
+                      />
+                      <text
+                        x={xS.xPx + 7}
+                        y={xS.yPx + 14}
+                        fill={eqColor}
+                        stroke={palette.paperBg}
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                        fontSize={11}
+                        fontWeight={700}
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {`x-int ${formatPointText(result.xIntercept)}`}
+                      </text>
+                    </>
+                  )}
+                </g>
+              );
+            }
+
+            if (result.kind === 'quadratic') {
+              const symTop = graphToScreen({ x: result.axisOfSymmetryX, y: visibleRange.yMax + 2 });
+              const symBot = graphToScreen({ x: result.axisOfSymmetryX, y: visibleRange.yMin - 2 });
+              const tpS = graphToScreen(result.turningPoint);
+              const yIntS = graphToScreen(result.yIntercept);
+              return (
+                <g>
+                  {!hiddenMap.axisOfSymmetry && (
+                    <line
+                      x1={symTop.xPx}
+                      y1={symTop.yPx}
+                      x2={symBot.xPx}
+                      y2={symBot.yPx}
+                      stroke={eqColor}
+                      strokeOpacity={0.55}
+                      strokeWidth={1.4}
+                      strokeDasharray="5 4"
+                    />
+                  )}
+                  {!hiddenMap.roots &&
+                    result.roots.map((r, i) => {
+                      const rs = graphToScreen({ x: r, y: 0 });
+                      return (
+                        <g key={`qroot-${i}`}>
+                          <circle
+                            cx={rs.xPx}
+                            cy={rs.yPx}
+                            r={5.5}
+                            fill={palette.paperBg}
+                            stroke={eqColor}
+                            strokeWidth={2.5}
+                          />
+                          <circle cx={rs.xPx} cy={rs.yPx} r={2} fill={eqColor} />
+                          <text
+                            x={rs.xPx + 7}
+                            y={rs.yPx + (i % 2 === 0 ? -8 : 15)}
+                            fill={eqColor}
+                            stroke={palette.paperBg}
+                            strokeWidth={3}
+                            paintOrder="stroke"
+                            fontSize={11}
+                            fontWeight={700}
+                            style={{ fontVariantNumeric: 'tabular-nums' }}
+                          >
+                            {`Root (${formatExactOrApprox(r).text}, 0)`}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  {!hiddenMap.yIntercept && (
+                    <>
+                      <circle
+                        cx={yIntS.xPx}
+                        cy={yIntS.yPx}
+                        r={4.5}
+                        fill={palette.paperBg}
+                        stroke={eqColor}
+                        strokeWidth={2.2}
+                      />
+                      <text
+                        x={yIntS.xPx + 7}
+                        y={yIntS.yPx - 7}
+                        fill={eqColor}
+                        stroke={palette.paperBg}
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                        fontSize={11}
+                        fontWeight={700}
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {`y-int ${formatPointText(result.yIntercept)}`}
+                      </text>
+                    </>
+                  )}
+                  {!hiddenMap.turningPoint && (
+                    <>
+                      <rect
+                        x={tpS.xPx - 4.5}
+                        y={tpS.yPx - 4.5}
+                        width={9}
+                        height={9}
+                        transform={`rotate(45 ${tpS.xPx} ${tpS.yPx})`}
+                        fill={eqColor}
+                        stroke={palette.paperBg}
+                        strokeWidth={1.8}
+                      />
+                      <text
+                        x={tpS.xPx + 8}
+                        y={tpS.yPx + (result.turningPoint.extremum === 'minimum' ? 16 : -10)}
+                        fill={eqColor}
+                        stroke={palette.paperBg}
+                        strokeWidth={3.2}
+                        paintOrder="stroke"
+                        fontSize={11}
+                        fontWeight={700}
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {`${result.turningPoint.extremum === 'minimum' ? 'Min' : 'Max'} ${formatPointText(result.turningPoint)}`}
+                      </text>
+                    </>
+                  )}
+                </g>
+              );
+            }
+
+            if (result.kind === 'cubic') {
+              const yIntS = graphToScreen(result.yIntercept);
+              const infS = graphToScreen(result.inflectionPoint);
+              return (
+                <g>
+                  {!hiddenMap.roots &&
+                    result.roots.map((r, i) => {
+                      const rs = graphToScreen({ x: r, y: 0 });
+                      return (
+                        <g key={`croot-${i}`}>
+                          <circle
+                            cx={rs.xPx}
+                            cy={rs.yPx}
+                            r={5}
+                            fill={palette.paperBg}
+                            stroke={eqColor}
+                            strokeWidth={2.4}
+                          />
+                          <circle cx={rs.xPx} cy={rs.yPx} r={2} fill={eqColor} />
+                          <text
+                            x={rs.xPx + 6}
+                            y={rs.yPx + (i % 2 === 0 ? -8 : 15)}
+                            fill={eqColor}
+                            stroke={palette.paperBg}
+                            strokeWidth={3}
+                            paintOrder="stroke"
+                            fontSize={10.5}
+                            fontWeight={700}
+                            style={{ fontVariantNumeric: 'tabular-nums' }}
+                          >
+                            {`Root ${formatExactOrApprox(r).text}`}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  {!hiddenMap.yIntercept && (
+                    <>
+                      <circle
+                        cx={yIntS.xPx}
+                        cy={yIntS.yPx}
+                        r={4.5}
+                        fill={palette.paperBg}
+                        stroke={eqColor}
+                        strokeWidth={2.2}
+                      />
+                      <text
+                        x={yIntS.xPx + 7}
+                        y={yIntS.yPx - 7}
+                        fill={eqColor}
+                        stroke={palette.paperBg}
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                        fontSize={10.5}
+                        fontWeight={700}
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {`y-int ${formatPointText(result.yIntercept)}`}
+                      </text>
+                    </>
+                  )}
+                  {!hiddenMap.stationaryPoints &&
+                    result.stationaryPoints.map((sp, i) => {
+                      const spS = graphToScreen(sp);
+                      return (
+                        <g key={`csp-${i}`}>
+                          <rect
+                            x={spS.xPx - 4}
+                            y={spS.yPx - 4}
+                            width={8}
+                            height={8}
+                            transform={`rotate(45 ${spS.xPx} ${spS.yPx})`}
+                            fill={eqColor}
+                            stroke={palette.paperBg}
+                            strokeWidth={1.6}
+                          />
+                          <text
+                            x={spS.xPx + 7}
+                            y={spS.yPx + (sp.kind === 'local-maximum' ? -9 : 15)}
+                            fill={eqColor}
+                            stroke={palette.paperBg}
+                            strokeWidth={3}
+                            paintOrder="stroke"
+                            fontSize={10.5}
+                            fontWeight={700}
+                            style={{ fontVariantNumeric: 'tabular-nums' }}
+                          >
+                            {`${sp.kind === 'local-maximum' ? 'Max' : sp.kind === 'local-minimum' ? 'Min' : 'Stat'} ${formatPointText(sp)}`}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  {!hiddenMap.inflectionPoint && (
+                    <>
+                      <circle
+                        cx={infS.xPx}
+                        cy={infS.yPx}
+                        r={5.5}
+                        fill="none"
+                        stroke="#009E73"
+                        strokeWidth={2.2}
+                      />
+                      <text
+                        x={infS.xPx - 8}
+                        y={infS.yPx + 15}
+                        textAnchor="end"
+                        fill="#009E73"
+                        stroke={palette.paperBg}
+                        strokeWidth={3}
+                        paintOrder="stroke"
+                        fontSize={10.5}
+                        fontWeight={700}
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {`Inflection ${formatPointText(result.inflectionPoint)}`}
+                      </text>
+                    </>
+                  )}
+                </g>
+              );
+            }
+
+            return null;
+          })()}
+
+          {/* Day 8: Rise-and-Run Gradient Triangle */}
+          {gradientOverlay && gradientOverlay.p2 && gradientOverlay.s2 && gradientOverlay.sCorner && gradientOverlay.result && (() => {
+            const { s1, s2, sCorner, result } = gradientOverlay;
+            const runLabelX = (s1.xPx + sCorner.xPx) / 2;
+            const runBelow = s2.yPx <= s1.yPx;
+            const runLabelY = sCorner.yPx + (runBelow ? 15 : -8);
+            const riseOnRight = sCorner.xPx >= s1.xPx;
+            const riseLabelX = sCorner.xPx + (riseOnRight ? 8 : -8);
+            const riseLabelY = (sCorner.yPx + s2.yPx) / 2 + 4;
+            const midHypX = (s1.xPx + s2.xPx) / 2;
+            const midHypY = (s1.yPx + s2.yPx) / 2;
+            const hasLegs =
+              Math.abs(sCorner.xPx - s1.xPx) > 10 && Math.abs(s2.yPx - sCorner.yPx) > 10;
+            const sqX = sCorner.xPx > s1.xPx ? -8 : 8;
+            const sqY = s2.yPx < sCorner.yPx ? -8 : 8;
+
+            return (
+              <g>
+                <polygon
+                  points={`${s1.xPx},${s1.yPx} ${sCorner.xPx},${sCorner.yPx} ${s2.xPx},${s2.yPx}`}
+                  fill="#0072B2"
+                  fillOpacity={0.1}
+                />
+                {/* Run leg (horizontal) */}
+                <line
+                  x1={s1.xPx}
+                  y1={s1.yPx}
+                  x2={sCorner.xPx}
+                  y2={sCorner.yPx}
+                  stroke="#0072B2"
+                  strokeWidth={2}
+                  strokeDasharray="5 3"
+                />
+                {/* Rise leg (vertical) */}
+                <line
+                  x1={sCorner.xPx}
+                  y1={sCorner.yPx}
+                  x2={s2.xPx}
+                  y2={s2.yPx}
+                  stroke="#D55E00"
+                  strokeWidth={2}
+                  strokeDasharray="5 3"
+                />
+                {/* Chord between P1 and P2 */}
+                <line
+                  x1={s1.xPx}
+                  y1={s1.yPx}
+                  x2={s2.xPx}
+                  y2={s2.yPx}
+                  stroke={palette.axisColor}
+                  strokeWidth={2.2}
+                />
+                {/* Right-angle corner square */}
+                {hasLegs && (
+                  <path
+                    d={`M ${sCorner.xPx + sqX} ${sCorner.yPx} L ${sCorner.xPx + sqX} ${sCorner.yPx + sqY} L ${sCorner.xPx} ${sCorner.yPx + sqY}`}
+                    fill="none"
+                    stroke={palette.axisColor}
+                    strokeWidth={1.3}
+                  />
+                )}
+                {/* Run label */}
+                <text
+                  x={runLabelX}
+                  y={runLabelY}
+                  textAnchor="middle"
+                  fill="#0072B2"
+                  stroke={palette.paperBg}
+                  strokeWidth={3.2}
+                  paintOrder="stroke"
+                  fontSize={11.5}
+                  fontWeight={700}
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {`Run (Δx) = ${formatExactOrApprox(result.dx).text}`}
+                </text>
+                {/* Rise label */}
+                <text
+                  x={riseLabelX}
+                  y={riseLabelY}
+                  textAnchor={riseOnRight ? 'start' : 'end'}
+                  fill="#D55E00"
+                  stroke={palette.paperBg}
+                  strokeWidth={3.2}
+                  paintOrder="stroke"
+                  fontSize={11.5}
+                  fontWeight={700}
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {`Rise (Δy) = ${formatExactOrApprox(result.dy).text}`}
+                </text>
+                {/* Gradient badge */}
+                <text
+                  x={midHypX}
+                  y={midHypY - 10}
+                  textAnchor="middle"
+                  fill={palette.axisColor}
+                  stroke={palette.paperBg}
+                  strokeWidth={3.5}
+                  paintOrder="stroke"
+                  fontSize={12}
+                  fontWeight={800}
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {`m = Δy/Δx = ${result.shortText}`}
+                </text>
+              </g>
+            );
+          })()}
+
+          {/* Day 8: Trace Crosshair */}
+          {traceOverlay && (
+            <g>
+              <line
+                x1={gridTL.xPx}
+                y1={traceOverlay.pos.yPx}
+                x2={gridBR.xPx}
+                y2={traceOverlay.pos.yPx}
+                stroke={traceOverlay.eq.color}
+                strokeOpacity={0.65}
+                strokeWidth={1.2}
+                strokeDasharray="4 3"
+              />
+              <line
+                x1={traceOverlay.pos.xPx}
+                y1={gridTL.yPx}
+                x2={traceOverlay.pos.xPx}
+                y2={gridBR.yPx}
+                stroke={traceOverlay.eq.color}
+                strokeOpacity={0.65}
+                strokeWidth={1.2}
+                strokeDasharray="4 3"
+              />
+              <circle
+                cx={traceOverlay.pos.xPx}
+                cy={traceOverlay.pos.yPx}
+                r={5.5}
+                fill={traceOverlay.eq.color}
+                stroke={palette.paperBg}
+                strokeWidth={2}
+              />
+              <text
+                x={traceOverlay.pos.xPx + (traceOverlay.pos.xPx > gridBR.xPx - 115 ? -10 : 10)}
+                y={traceOverlay.pos.yPx + (traceOverlay.pos.yPx < gridTL.yPx + 24 ? 18 : -10)}
+                textAnchor={traceOverlay.pos.xPx > gridBR.xPx - 115 ? 'end' : 'start'}
+                fill={traceOverlay.eq.color}
+                stroke={palette.paperBg}
+                strokeWidth={3.5}
+                paintOrder="stroke"
+                fontSize={12}
+                fontWeight={800}
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {formatPointText({ x: traceOverlay.x, y: traceOverlay.y })}
+              </text>
+            </g>
+          )}
+          {/* Day 9: Horizontal y = targetY solver guide + Intersection highlights with dotted projections */}
+          {solverOverlay.horizontalTargetY !== null &&
+            solverOverlay.horizontalTargetY >= visibleRange.yMin - 0.5 &&
+            solverOverlay.horizontalTargetY <= visibleRange.yMax + 0.5 && (() => {
+              const yLeft = graphToScreen({
+                x: visibleRange.xMin,
+                y: solverOverlay.horizontalTargetY,
+              });
+              const yRight = graphToScreen({
+                x: visibleRange.xMax,
+                y: solverOverlay.horizontalTargetY,
+              });
+              return (
+                <g>
+                  <line
+                    x1={yLeft.xPx}
+                    y1={yLeft.yPx}
+                    x2={yRight.xPx}
+                    y2={yRight.yPx}
+                    stroke="#0072B2"
+                    strokeOpacity={0.78}
+                    strokeWidth={1.7}
+                    strokeDasharray="6 4"
+                  />
+                  <text
+                    x={gridTL.xPx + 8}
+                    y={yLeft.yPx - 6}
+                    fill="#0072B2"
+                    stroke={palette.paperBg}
+                    strokeWidth={3.2}
+                    paintOrder="stroke"
+                    fontSize={11}
+                    fontWeight={700}
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                  >
+                    {`y = ${formatExactOrApprox(solverOverlay.horizontalTargetY).text}`}
+                  </text>
+                </g>
+              );
+            })()}
+
+          {intersectionHighlights.map((item, idx) => {
+            const pScr = graphToScreen({ x: item.x, y: item.y });
+            const xAxisProj = graphToScreen({ x: item.x, y: 0 });
+            const yAxisProj = graphToScreen({ x: 0, y: item.y });
+            const color = item.isOverlay ? '#0072B2' : '#D55E00';
+            const placeLeft = pScr.xPx > gridBR.xPx - 115;
+            const placeBelow = pScr.yPx < gridTL.yPx + 28;
+            return (
+              <g key={`ix-${idx}`}>
+                {/* Dotted projection to X-axis */}
+                {Math.abs(item.y) > 1e-6 && (
+                  <>
+                    <line
+                      x1={pScr.xPx}
+                      y1={pScr.yPx}
+                      x2={xAxisProj.xPx}
+                      y2={xAxisProj.yPx}
+                      stroke={color}
+                      strokeOpacity={0.78}
+                      strokeWidth={1.6}
+                      strokeDasharray="3 3"
+                    />
+                    <circle
+                      cx={xAxisProj.xPx}
+                      cy={xAxisProj.yPx}
+                      r={2.8}
+                      fill={color}
+                      stroke={palette.paperBg}
+                      strokeWidth={1}
+                    />
+                  </>
+                )}
+
+                {/* Dotted projection to Y-axis */}
+                {Math.abs(item.x) > 1e-6 && (
+                  <>
+                    <line
+                      x1={pScr.xPx}
+                      y1={pScr.yPx}
+                      x2={yAxisProj.xPx}
+                      y2={yAxisProj.yPx}
+                      stroke={color}
+                      strokeOpacity={0.78}
+                      strokeWidth={1.6}
+                      strokeDasharray="3 3"
+                    />
+                    <circle
+                      cx={yAxisProj.xPx}
+                      cy={yAxisProj.yPx}
+                      r={2.8}
+                      fill={color}
+                      stroke={palette.paperBg}
+                      strokeWidth={1}
+                    />
+                  </>
+                )}
+
+                {/* Intersection halo + diamond marker */}
+                <circle
+                  cx={pScr.xPx}
+                  cy={pScr.yPx}
+                  r={8.5}
+                  fill={`${color}22`}
+                  stroke={color}
+                  strokeWidth={1.5}
+                />
+                <rect
+                  x={pScr.xPx - 4}
+                  y={pScr.yPx - 4}
+                  width={8}
+                  height={8}
+                  transform={`rotate(45 ${pScr.xPx} ${pScr.yPx})`}
+                  fill={color}
+                  stroke={palette.paperBg}
+                  strokeWidth={1.8}
+                />
+                <text
+                  x={pScr.xPx + (placeLeft ? -11 : 11)}
+                  y={pScr.yPx + (placeBelow ? 18 : -10)}
+                  textAnchor={placeLeft ? 'end' : 'start'}
+                  fill={color}
+                  stroke={palette.paperBg}
+                  strokeWidth={3.6}
+                  paintOrder="stroke"
+                  fontSize={12}
+                  fontWeight={800}
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {item.label}
+                </text>
+              </g>
+            );
+          })}
         </g>
 
-        {/* Plotted Points (always computed live from graph units -> mm -> screen) */}
+        {/* Interactive Gradient Triangle draggable P1 / P2 handles */}
+        {gradientOverlay && (
+          <g>
+            <g
+              transform={`translate(${gradientOverlay.s1.xPx}, ${gradientOverlay.s1.yPx})`}
+              className={!disablePointerLayer ? 'cursor-grab active:cursor-grabbing' : ''}
+              onPointerDown={(e) => {
+                if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                if (activeTool !== 'gradient' && activeTool !== 'interact') return;
+                e.stopPropagation();
+                svgRef.current?.setPointerCapture(e.pointerId);
+                setDragState({ kind: 'gradient-p1', pointerId: e.pointerId });
+              }}
+            >
+              <circle cx={0} cy={0} r={12} fill="transparent" />
+              <circle
+                cx={0}
+                cy={0}
+                r={5.5}
+                fill="#0072B2"
+                stroke={palette.paperBg}
+                strokeWidth={2}
+              />
+              <text
+                x={-8}
+                y={-8}
+                textAnchor="end"
+                fill="#0072B2"
+                stroke={palette.paperBg}
+                strokeWidth={3}
+                paintOrder="stroke"
+                fontSize={11}
+                fontWeight={700}
+                style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}
+              >
+                {`P₁ ${formatPointText(gradientOverlay.p1)}`}
+              </text>
+            </g>
+
+            {gradientOverlay.p2 && gradientOverlay.s2 && (
+              <g
+                transform={`translate(${gradientOverlay.s2.xPx}, ${gradientOverlay.s2.yPx})`}
+                className={!disablePointerLayer ? 'cursor-grab active:cursor-grabbing' : ''}
+                onPointerDown={(e) => {
+                  if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                  if (activeTool !== 'gradient' && activeTool !== 'interact') return;
+                  e.stopPropagation();
+                  svgRef.current?.setPointerCapture(e.pointerId);
+                  setDragState({ kind: 'gradient-p2', pointerId: e.pointerId });
+                }}
+              >
+                <circle cx={0} cy={0} r={12} fill="transparent" />
+                <circle
+                  cx={0}
+                  cy={0}
+                  r={5.5}
+                  fill="#D55E00"
+                  stroke={palette.paperBg}
+                  strokeWidth={2}
+                />
+                <text
+                  x={8}
+                  y={-8}
+                  fill="#D55E00"
+                  stroke={palette.paperBg}
+                  strokeWidth={3}
+                  paintOrder="stroke"
+                  fontSize={11}
+                  fontWeight={700}
+                  style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}
+                >
+                  {`P₂ ${formatPointText(gradientOverlay.p2)}`}
+                </text>
+              </g>
+            )}
+          </g>
+        )}
+
+        {/* Plotted Points */}
         <g>
           {points.map((pt) => {
             const isDraggingThis =
               dragState?.kind === 'point' && dragState.pointId === pt.id;
             const drawX = isDraggingThis ? dragState.previewX : pt.x;
             const drawY = isDraggingThis ? dragState.previewY : pt.y;
-
-            const ptGridMm = graphToMm({ x: drawX, y: drawY }, coordSpace);
-            const ptPageMm = gridMmToPageMm(
-              ptGridMm,
-              config.gridOffsetXmm,
-              config.gridOffsetYmm,
-            );
-            const pos = mmToScreen(ptPageMm, view);
+            const pos = graphToScreen({ x: drawX, y: drawY });
             const isSelected =
               selectedPointId === pt.id ||
               selectedObjectIds.includes(pt.id) ||
@@ -888,6 +2418,7 @@ export function GraphMathsSvgLayer({
                 }
                 onPointerDown={(e) => {
                   if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                  if (activeTool !== 'interact' && activeTool !== 'point') return;
                   e.stopPropagation();
                   setSelectedPointId(pt.id);
                   if (e.shiftKey) {
@@ -916,10 +2447,8 @@ export function GraphMathsSvgLayer({
                   });
                 }}
               >
-                {/* Invisible generous touch hit target */}
                 <circle cx={0} cy={0} r={14} fill="transparent" />
 
-                {/* Selection ring */}
                 {isSelected && (
                   <circle
                     cx={0}
@@ -932,7 +2461,6 @@ export function GraphMathsSvgLayer({
                   />
                 )}
 
-                {/* Marker shape */}
                 {pt.marker === 'cross' && (
                   <>
                     <line
@@ -996,7 +2524,6 @@ export function GraphMathsSvgLayer({
                   />
                 )}
 
-                {/* Label & coordinate readout */}
                 {displayLabel && (
                   <text
                     x={8}

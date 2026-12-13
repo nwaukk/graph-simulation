@@ -1,10 +1,13 @@
 import type { ReactNode } from 'react';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import type { Notebook } from '../../core/types';
+import { SolverPanel } from '../maths/SolverPanel';
 import { GraphPageView } from '../paper/GraphPageView';
 import { RuledPageView } from '../paper/RuledPageView';
+import { ReferenceWorkspacePanel } from '../reference/ReferenceWorkspacePanel';
 
-export type BuiltinPanelId = 'graph' | 'writing';
-export type FuturePanelSlotId = 'reference' | 'table' | 'solver';
+export type BuiltinPanelId = 'graph' | 'writing' | 'solver' | 'reference';
+export type FuturePanelSlotId = 'table';
 export type AnyWorkspacePanelId = BuiltinPanelId | FuturePanelSlotId;
 
 export interface WorkspacePanelDefinition {
@@ -52,5 +55,29 @@ export const WORKSPACE_PANEL_REGISTRY: Record<BuiltinPanelId, WorkspacePanelDefi
       }
       return <RuledPageView page={page} />;
     },
+  },
+  solver: {
+    id: 'solver',
+    title: 'Solver panel',
+    shortTitle: 'Solver',
+    minSize: '25%',
+    defaultSize: 50,
+    render: () => (
+      <ErrorBoundary panelName="Solver">
+        <SolverPanel />
+      </ErrorBoundary>
+    ),
+  },
+  reference: {
+    id: 'reference',
+    title: 'Reference PDF',
+    shortTitle: 'PDF',
+    minSize: '22%',
+    defaultSize: 45,
+    render: () => (
+      <ErrorBoundary panelName="Reference PDF">
+        <ReferenceWorkspacePanel />
+      </ErrorBoundary>
+    ),
   },
 };

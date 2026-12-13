@@ -1,4 +1,11 @@
 import {
+  analyseEquation,
+  computeTangentAndNormal,
+  computeTwoPointGradient,
+  formatExactOrApprox,
+  formatPointText,
+} from './analysis';
+import {
   applyCommand,
   createAddEquationCommand,
   createAddInkStrokeCommand,
@@ -21,8 +28,10 @@ import {
   parseSpreadsheetOrCsvText,
 } from './dataTable';
 import {
+  buildInequalityShadingGeometry,
   evaluateExpressionScalar,
   parseEquation,
+  sampleEquationGeometry,
   sampleEquationSegments,
 } from './equations';
 import {
@@ -76,6 +85,35 @@ import {
   generateAxisTicks,
   validateScaleInput,
 } from './scalesAndAxes';
+import {
+  compareTwoEquations,
+  solveEquationInInterval,
+  solveSimultaneousPair,
+  solveSingleVariableEquation,
+  solveThreeEquationsSystem,
+  solveXFromY,
+  solveYFromX,
+} from './solver';
+import {
+  buildTransformedEquationText,
+  evaluateTransformedY,
+} from './transformations';
+import {
+  createPdfPageTransform,
+  doesPdfAnnotationIntersectLasso,
+  getPdfVisualBasis,
+  hitTestPdfAnnotation,
+  translatePdfAnnotation,
+} from './pdfCoordinates';
+import {
+  checkReferenceFileSize,
+  classifyPdfError,
+  hasPdfHeaderSignature,
+  PDF_MAX_SIZE_BYTES,
+  PDF_WARN_SIZE_BYTES,
+} from './pdfErrorMessages';
+import { createSampleMathWorksheetPdf, exportAnnotatedPdf } from './pdfExport';
+import { PDFDocument } from 'pdf-lib';
 import { createDefaultAppearance, resolveThemePalette, type ThemeId } from './themes';
 import {
   A4_HEIGHT_MM,
@@ -1484,6 +1522,572 @@ export function runSelfTests(): SelfTestSuiteResult {
     });
   }
 
+  // 31. Day 8: Linear, vertical and horizontal line analysis
+  {
+    const lin = analyseEquation('y = 2x + 3', 'deg');
+    const vert = analyseEquation('x = 4', 'deg');
+    const horiz = analyseEquation('y = 3', 'deg');
+
+    const linOk =
+      lin.kind === 'linear' &&
+      approxEqual(lin.m, 2) &&
+      approxEqual(lin.yIntercept.y, 3) &&
+      lin.xIntercept !== null &&
+      approxEqual(lin.xIntercept.x, -1.5);
+
+    const vertOk =
+      vert.kind === 'vertical' &&
+      vert.gradientType === 'undefined' &&
+      approxEqual(vert.xIntercept.x, 4);
+
+    const horizOk =
+      horiz.kind === 'linear' &&
+      horiz.gradientType === 'zero' &&
+      approxEqual(horiz.m, 0) &&
+      approxEqual(horiz.yIntercept.y, 3) &&
+      horiz.xIntercept === null;
+
+    cases.push({
+      id: 'day8-linear-special-lines',
+      name: 'Linear analysis computes y=2x+3, x=4 (undefined gradient), and y=3 (zero gradient)',
+      passed: linOk && vertOk && horizOk,
+      expected: 'y=2x+3: m=2, yInt=3, xInt=-1.5; x=4: undefined; y=3: m=0',
+      actual: `lin=${linOk}, vert=${vertOk}, horiz=${horizOk}`,
+    });
+  }
+
+  // 32. Day 8: Quadratic (real roots vs no real roots) and Cubic analysis
+  {
+    const qReal = analyseEquation('y = x² - 5x + 6', 'deg');
+    const qNone = analyseEquation('y = x² + x + 1', 'deg');
+    const cubic = analyseEquation('y = x³ - 2x + 1', 'deg');
+
+    const qRealOk =
+      qReal.kind === 'quadratic' &&
+      qReal.hasRealRoots &&
+      qReal.roots.length === 2 &&
+      approxEqual(qReal.roots[0], 2) &&
+      approxEqual(qReal.roots[1], 3) &&
+      approxEqual(qReal.turningPoint.x, 2.5) &&
+      approxEqual(qReal.turningPoint.y, -0.25) &&
+      qReal.turningPoint.extremum === 'minimum';
+
+    const qNoneOk =
+      qNone.kind === 'quadratic' &&
+      !qNone.hasRealRoots &&
+      qNone.roots.length === 0 &&
+      approxEqual(qNone.turningPoint.x, -0.5) &&
+      approxEqual(qNone.turningPoint.y, 0.75);
+
+    const cubicRootsFmt =
+      cubic.kind === 'cubic' ? cubic.roots.map((r) => formatExactOrApprox(r).text) : [];
+    const cubicStatsFmt =
+      cubic.kind === 'cubic'
+        ? cubic.stationaryPoints.map((sp) => formatPointText(sp))
+        : [];
+    const cubicOk =
+      cubic.kind === 'cubic' &&
+      cubic.roots.length === 3 &&
+      cubicRootsFmt[0] === '≈ -1.618' &&
+      cubicRootsFmt[1] === '≈ 0.618' &&
+      cubicRootsFmt[2] === '1' &&
+      cubic.stationaryPoints.length === 2 &&
+      cubicStatsFmt[0] === '≈ (-0.816, 2.089)' &&
+      cubicStatsFmt[1] === '≈ (0.816, -0.089)' &&
+      approxEqual(cubic.inflectionPoint.x, 0) &&
+      approxEqual(cubic.inflectionPoint.y, 1);
+
+    cases.push({
+      id: 'day8-quadratic-cubic-analysis',
+      name: 'Quadratic (with & without real roots) and cubic turning/inflection/root analysis',
+      passed: qRealOk && qNoneOk && cubicOk,
+      expected: 'x²-5x+6 roots 2,3 TP(2.5,-0.25); x²+x+1 no real roots TP(-0.5,0.75); x³-2x+1 exact/3dp',
+      actual: `qReal=${qRealOk}, qNone=${qNoneOk}, cubic=${cubicOk} (${cubicRootsFmt.join(',')})`,
+    });
+  }
+
+  // 33. Day 8: Gradient tool (pos/neg/zero/undefined) & Tangent/Normal with unequal scales
+  {
+    const gPos = computeTwoPointGradient({ x: 0, y: 0 }, { x: 2, y: 4 });
+    const gNeg = computeTwoPointGradient({ x: 0, y: 4 }, { x: 2, y: 0 });
+    const gZero = computeTwoPointGradient({ x: 1, y: 3 }, { x: 5, y: 3 });
+    const gUndef = computeTwoPointGradient({ x: 4, y: -2 }, { x: 4, y: 7 });
+
+    const gradOk =
+      gPos.kind === 'positive' &&
+      gPos.gradient === 2 &&
+      gNeg.kind === 'negative' &&
+      gNeg.gradient === -2 &&
+      gZero.kind === 'zero' &&
+      gZero.gradient === 0 &&
+      gUndef.kind === 'undefined' &&
+      gUndef.gradient === null;
+
+    const eqScale = { cm: 1, units: 1 };
+    const halfScale = { cm: 1, units: 2 };
+    const tnEqual = computeTangentAndNormal('y = x^2', 'deg', 1, eqScale, eqScale);
+    const tnUnequal = computeTangentAndNormal('y = x^2', 'deg', 1, eqScale, halfScale);
+
+    const tnOk =
+      tnEqual.ok &&
+      approxEqual(tnEqual.tangentSlope ?? NaN, 2) &&
+      approxEqual(tnEqual.normalSlope ?? NaN, -0.5) &&
+      tnEqual.tangentEquation === 'y = 2x - 1' &&
+      tnEqual.normalEquation === 'y = -0.5x + 1.5' &&
+      tnEqual.scalesEqual &&
+      tnUnequal.ok &&
+      !tnUnequal.scalesEqual &&
+      tnUnequal.scaleNote.toLowerCase().includes('unequal');
+
+    cases.push({
+      id: 'day8-gradient-tangent-normal',
+      name: 'Gradient classifies positive/negative/zero/undefined; Tangent & Normal handle unequal scales',
+      passed: gradOk && tnOk,
+      expected: 'All 4 gradient kinds + tangent y=2x-1, normal y=-0.5x+1.5, unequal scale explanation',
+      actual: `grad=${gradOk}, tn=${tnOk}`,
+    });
+  }
+
+  // 34. Day 9: Simultaneous 2-line & 3-line systems, parallel and coincident cases
+  {
+    const pairUnique = solveSimultaneousPair('2x + y = 8', 'x + y = 5', 'deg');
+    const uniqueOk =
+      pairUnique.valid &&
+      pairUnique.kind === 'unique' &&
+      pairUnique.intersections.length === 1 &&
+      approxEqual(pairUnique.intersections[0].x, 3) &&
+      approxEqual(pairUnique.intersections[0].y, 2) &&
+      pairUnique.methods.graphical.length >= 3 &&
+      pairUnique.methods.substitution.length >= 3 &&
+      pairUnique.methods.elimination.length >= 3;
+
+    const threeCommon = solveThreeEquationsSystem('2x + y = 8', 'x + y = 5', 'x - y = 1', 'deg');
+    const threeCommonOk =
+      threeCommon.valid &&
+      threeCommon.kind === 'common-point' &&
+      threeCommon.commonPoints.length === 1 &&
+      approxEqual(threeCommon.commonPoints[0].x, 3) &&
+      approxEqual(threeCommon.commonPoints[0].y, 2);
+
+    const threePairwise = solveThreeEquationsSystem('2x + y = 8', 'x + y = 5', 'y = x', 'deg');
+    const threePairwiseOk =
+      threePairwise.valid &&
+      threePairwise.kind === 'pairwise-only' &&
+      threePairwise.commonPoints.length === 0 &&
+      threePairwise.pairwise.every((p) => p.intersections.length === 1);
+
+    const parallel = solveSimultaneousPair('y = 2x + 1', 'y = 2x - 3', 'deg');
+    const coincident = solveSimultaneousPair('x + y = 5', '2x + 2y = 10', 'deg');
+    const specialOk =
+      parallel.valid &&
+      parallel.kind === 'parallel' &&
+      parallel.intersections.length === 0 &&
+      coincident.valid &&
+      coincident.kind === 'coincident';
+
+    cases.push({
+      id: 'day9-simultaneous-2-and-3-lines',
+      name: 'Simultaneous solver handles 2x+y=8 & x+y=5, 3-line common vs pairwise-only, parallel and coincident',
+      passed: uniqueOk && threeCommonOk && threePairwiseOk && specialOk,
+      expected: '(3, 2) + 3 methods; 3-line x-y=1 keeps (3,2); y=x pairwise-only; parallel & coincident',
+      actual: `unique=${uniqueOk}, 3common=${threeCommonOk}, 3pair=${threePairwiseOk}, special=${specialOk}`,
+    });
+  }
+
+  // 35. Day 9: Quadratic (discriminant, sum, product, rational factors), X from Y, Y from X & Higher polynomial
+  {
+    const quad = solveSingleVariableEquation('2x² + 3x - 5 = 0', 'deg');
+    const quadOk =
+      quad.ok &&
+      quad.family === 'quadratic' &&
+      quad.roots.length === 2 &&
+      approxEqual(quad.roots[0], -2.5) &&
+      approxEqual(quad.roots[1], 1) &&
+      quad.quadratic !== undefined &&
+      approxEqual(quad.quadratic.discriminant, 49) &&
+      approxEqual(quad.quadratic.sumOfRoots, -1.5) &&
+      approxEqual(quad.quadratic.productOfRoots, -2.5) &&
+      quad.quadratic.factorisation === '(2x + 5)(x - 1)';
+
+    const xFromY = solveXFromY('y = x² - 5x + 6', 'deg', 2);
+    const xFromYOk =
+      xFromY.ok &&
+      xFromY.solutions.length === 2 &&
+      approxEqual(xFromY.solutions[0], 1) &&
+      approxEqual(xFromY.solutions[1], 4);
+
+    const yFromX = solveYFromX('y = x² - 5x + 6', 'deg', 2);
+    const yFromXOk = yFromX.ok && yFromX.y !== null && approxEqual(yFromX.y, 0);
+
+    const quartic = solveSingleVariableEquation('x⁴ - 5x² + 4 = 0', 'deg');
+    const quarticOk =
+      quartic.ok &&
+      quartic.family === 'higher-polynomial' &&
+      quartic.degree === 4 &&
+      quartic.roots.length === 4 &&
+      approxEqual(quartic.roots[0], -2) &&
+      approxEqual(quartic.roots[1], -1) &&
+      approxEqual(quartic.roots[2], 1) &&
+      approxEqual(quartic.roots[3], 2);
+
+    const cmp = compareTwoEquations('y = x² - 5x + 6', 'y = 2x - 4', 'deg');
+    const cmpOk =
+      cmp.simultaneous.valid &&
+      cmp.simultaneous.intersections.length === 2 &&
+      approxEqual(cmp.simultaneous.intersections[0].x, 2) &&
+      approxEqual(cmp.simultaneous.intersections[1].x, 5);
+
+    cases.push({
+      id: 'day9-solver-quad-xfromy-poly-compare',
+      name: 'Solver handles 2x²+3x-5=0 (Δ=49, factors), y=x²-5x+6 at y=2 (x=1,4), quartic & comparison',
+      passed: quadOk && xFromYOk && yFromXOk && quarticOk && cmpOk,
+      expected: 'Δ=49, (2x+5)(x-1); x=1,4; y(2)=0; quartic -2,-1,1,2; intersections x=2,5',
+      actual: `quad=${quadOk}, xFromY=${xFromYOk}, yFromX=${yFromXOk}, quartic=${quarticOk}, cmp=${cmpOk}`,
+    });
+  }
+
+  // 36. Day 10: sin(x) degrees/radians, log(x), 2^x, and tan(x) asymptote splitting across 90 deg
+  {
+    const sinDeg = parseEquation('y = sin(x)', 'deg');
+    const sinRad = parseEquation('y = sin(x)', 'rad');
+    const logEq = parseEquation('y = log(x)', 'deg');
+    const expEq = parseEquation('y = 2^x', 'deg');
+    const tanDeg = parseEquation('y = tan(x)', 'deg');
+
+    const trigLogExpOk =
+      sinDeg.ok &&
+      sinDeg.kind === 'explicit-y' &&
+      approxEqual(sinDeg.evaluateY(90) ?? NaN, 1) &&
+      sinRad.ok &&
+      sinRad.kind === 'explicit-y' &&
+      approxEqual(sinRad.evaluateY(Math.PI / 2) ?? NaN, 1) &&
+      logEq.ok &&
+      logEq.kind === 'explicit-y' &&
+      approxEqual(logEq.evaluateY(10) ?? NaN, 1) &&
+      logEq.evaluateY(-2) === null &&
+      expEq.ok &&
+      expEq.kind === 'explicit-y' &&
+      approxEqual(expEq.evaluateY(3) ?? NaN, 8);
+
+    let tanNeverJoinsAcrossPoles = false;
+    if (tanDeg.ok) {
+      const segsWide = sampleEquationSegments(tanDeg, -180, 180, -100, 100, 480);
+      const segsFirst = sampleEquationSegments(tanDeg, 0, 180, -10, 10, 360);
+      const crossesPole = (segs: typeof segsWide, pole: number) =>
+        segs.some((seg) =>
+          seg.some((pt, idx) => {
+            if (idx === 0) return false;
+            const prev = seg[idx - 1];
+            return (prev.x - pole) * (pt.x - pole) <= 0;
+          }),
+        );
+      tanNeverJoinsAcrossPoles =
+        segsWide.length >= 3 &&
+        segsFirst.length >= 2 &&
+        !crossesPole(segsWide, 90) &&
+        !crossesPole(segsWide, -90) &&
+        !crossesPole(segsFirst, 90);
+    }
+
+    cases.push({
+      id: 'day10-trig-log-exp-tan-asymptotes',
+      name: 'sin(90)=1 (deg), log(10)=1, 2^3=8, and tan(x) never joins across 90° asymptote',
+      passed: trigLogExpOk && tanNeverJoinsAcrossPoles,
+      expected: 'sin(90)=1, log(10)=1, 2^3=8, tan split cleanly without crossing +/-90°',
+      actual: `trigLogExp=${trigLogExpOk}, tanSplit=${tanNeverJoinsAcrossPoles}`,
+    });
+  }
+
+  // 37. Day 10: Circle x² + y² = 25 passes (3,4) and paper aspect matches scale equality
+  {
+    const circ = parseEquation('x² + y² = 25', 'deg');
+    let circOk = false;
+    let aspectOk = false;
+
+    if (circ.ok && circ.kind === 'circle') {
+      const ysAt3 = circ.evaluateBothY(3);
+      const segs = sampleEquationSegments(circ, -10, 10, -10, 10, 240);
+      const allOnRadius =
+        segs.length === 1 &&
+        segs[0].length > 50 &&
+        segs[0].every((p) => approxEqual(Math.hypot(p.x - circ.cx, p.y - circ.cy), 5, 1e-4));
+      circOk =
+        approxEqual(circ.cx, 0) &&
+        approxEqual(circ.cy, 0) &&
+        approxEqual(circ.r, 5) &&
+        ysAt3 !== null &&
+        ysAt3.some((y) => approxEqual(y, 4)) &&
+        ysAt3.some((y) => approxEqual(y, -4)) &&
+        allOnRadius;
+
+      const equalXMm = getMmPerUnit({ cm: 1, units: 1 });
+      const equalYMm = getMmPerUnit({ cm: 1, units: 1 });
+      const unequalXMm = getMmPerUnit({ cm: 2, units: 1 });
+      const unequalYMm = getMmPerUnit({ cm: 1, units: 1 });
+
+      const paperWEqual = 2 * circ.r * equalXMm;
+      const paperHEqual = 2 * circ.r * equalYMm;
+      const paperWUnequal = 2 * circ.r * unequalXMm;
+      const paperHUnequal = 2 * circ.r * unequalYMm;
+
+      aspectOk =
+        approxEqual(paperWEqual, 100) &&
+        approxEqual(paperHEqual, 100) &&
+        approxEqual(paperWUnequal, 200) &&
+        approxEqual(paperHUnequal, 100);
+    }
+
+    cases.push({
+      id: 'day10-circle-equal-scale-geometry',
+      name: 'x² + y² = 25 passes through (3, 4) and projects circularly only when X and Y scales match',
+      passed: circOk && aspectOk,
+      expected: 'r=5 through (3,4); 100x100 mm when equal scales, 200x100 mm when unequal',
+      actual: `circOk=${circOk}, aspectOk=${aspectOk}`,
+    });
+  }
+
+  // 38. Day 10: Piecewise endpoints, parametric curve, and inequality boundary + required/unwanted shading
+  {
+    const pw = parseEquation('{ x + 2 for x < 0; x^2 for x >= 0 }', 'deg');
+    let pwOk = false;
+    if (pw.ok && pw.kind === 'piecewise') {
+      const geom = sampleEquationGeometry(pw, -5, 5, -5, 10, 300);
+      const hasOpen = geom.endpoints.some(
+        (ep) => approxEqual(ep.x, 0) && approxEqual(ep.y, 2) && ep.inclusive === false,
+      );
+      const hasClosed = geom.endpoints.some(
+        (ep) => approxEqual(ep.x, 0) && approxEqual(ep.y, 0) && ep.inclusive === true,
+      );
+      pwOk = geom.segments.length >= 2 && hasOpen && hasClosed && approxEqual(pw.evaluateY(-1) ?? NaN, 1);
+    }
+
+    const param = parseEquation('x = 3cos(t), y = 3sin(t), t in [0, 360]', 'deg');
+    let paramOk = false;
+    if (param.ok && param.kind === 'parametric') {
+      const p0 = param.evaluateParametric(0);
+      const p90 = param.evaluateParametric(90);
+      const p180 = param.evaluateParametric(180);
+      paramOk =
+        p0 !== null &&
+        approxEqual(p0.x, 3) &&
+        approxEqual(p0.y, 0) &&
+        p90 !== null &&
+        approxEqual(p90.x, 0) &&
+        approxEqual(p90.y, 3) &&
+        p180 !== null &&
+        approxEqual(p180.x, -3) &&
+        approxEqual(p180.y, 0);
+    }
+
+    const ineqStrict = parseEquation('y < 2x + 1', 'deg');
+    const ineqInclusive = parseEquation('y >= 2x + 1', 'deg');
+    let ineqOk = false;
+    if (
+      ineqStrict.ok &&
+      ineqStrict.kind === 'inequality' &&
+      ineqInclusive.ok &&
+      ineqInclusive.kind === 'inequality'
+    ) {
+      const reqStrict = buildInequalityShadingGeometry(ineqStrict, 'required', -5, 5, -5, 5);
+      const unwStrict = buildInequalityShadingGeometry(ineqStrict, 'unwanted', -5, 5, -5, 5);
+      const reqBelow = reqStrict.polygons[0]?.some((pt) => pt.y < -5);
+      const unwAbove = unwStrict.polygons[0]?.some((pt) => pt.y > 5);
+      ineqOk =
+        ineqStrict.strict === true &&
+        ineqInclusive.strict === false &&
+        ineqStrict.satisfiesPoint(0, 0) === true &&
+        ineqStrict.satisfiesPoint(0, 1) === false &&
+        ineqInclusive.satisfiesPoint(0, 1) === true &&
+        Boolean(reqBelow) &&
+        Boolean(unwAbove);
+    }
+
+    cases.push({
+      id: 'day10-piecewise-parametric-inequality',
+      name: 'Piecewise open/closed circles, parametric circle coords, and inequality strict/solid shading',
+      passed: pwOk && paramOk && ineqOk,
+      expected: 'Piecewise open/closed at x=0; parametric (3,0)/(0,3); < dashed below vs unwanted above',
+      actual: `pw=${pwOk}, param=${paramOk}, ineq=${ineqOk}`,
+    });
+  }
+
+  // 39. Day 10: Numerical solver over stated interval + explicit exclusion notice
+  {
+    const dottie = solveEquationInInterval('cos(x) = x', 'rad', 0, 2);
+    const sinBounded = solveEquationInInterval('sin(x) = 0.5', 'deg', 0, 100);
+    const tanNoPoleRoot = solveEquationInInterval('tan(x) = 1', 'deg', 0, 180);
+
+    const dottieOk =
+      dottie.ok &&
+      dottie.solutions.length === 1 &&
+      approxEqual(dottie.solutions[0], 0.73908513, 1e-4) &&
+      dottie.intervalNotice.toLowerCase().includes('outside') &&
+      dottie.intervalNotice.toLowerCase().includes('not listed');
+
+    const sinOk =
+      sinBounded.ok &&
+      sinBounded.solutions.length === 1 &&
+      approxEqual(sinBounded.solutions[0], 30, 1e-4);
+
+    const tanOk =
+      tanNoPoleRoot.ok &&
+      tanNoPoleRoot.solutions.length === 1 &&
+      approxEqual(tanNoPoleRoot.solutions[0], 45, 1e-4);
+
+    cases.push({
+      id: 'day10-numerical-interval-solver',
+      name: 'Numerical interval solver finds cos(x)=x, excludes roots outside interval, avoids tan(90°) pole',
+      passed: dottieOk && sinOk && tanOk,
+      expected: 'cos(x)=x ≈ 0.7391 with exclusion notice; sin(x)=0.5 on [0,100] -> [30]; tan(x)=1 -> [45]',
+      actual: `dottie=${dottieOk} (${dottie.solutions.join(',')}), sin=${sinOk}, tan=${tanOk}`,
+    });
+  }
+
+  // 40. Day 10: Transformation lab y = a*f(x - h) + k shifts y = x² right 2 to y = (x - 2)²
+  {
+    const shiftedRes = buildTransformedEquationText('y = x^2', 1, 2, 0, 'deg');
+    const parsedShifted = shiftedRes.ok
+      ? parseEquation(shiftedRes.transformedEquation, 'deg')
+      : null;
+    const evalVertex = evaluateTransformedY('y = x^2', 1, 2, 0, 2, 'deg');
+    const evalRight = evaluateTransformedY('y = x^2', 1, 2, 0, 4, 'deg');
+    const evalBaseAt2 = evaluateTransformedY('y = x^2', 1, 0, 0, 2, 'deg');
+
+    const scaledRes = buildTransformedEquationText('y = sin(x)', -2, 30, 1, 'deg');
+    const parsedScaled = scaledRes.ok
+      ? parseEquation(scaledRes.transformedEquation, 'deg')
+      : null;
+    const evalTrig = evaluateTransformedY('y = sin(x)', -2, 30, 1, 120, 'deg');
+
+    const shiftOk =
+      shiftedRes.ok &&
+      shiftedRes.transformedEquation.replace(/\s+/g, '') === 'y=(x-2)^2' &&
+      parsedShifted !== null &&
+      parsedShifted.ok &&
+      parsedShifted.kind === 'explicit-y' &&
+      approxEqual(parsedShifted.evaluateY(2) ?? NaN, 0) &&
+      approxEqual(parsedShifted.evaluateY(4) ?? NaN, 4) &&
+      approxEqual(evalVertex ?? NaN, 0) &&
+      approxEqual(evalRight ?? NaN, 4) &&
+      approxEqual(evalBaseAt2 ?? NaN, 4);
+
+    const trigShiftOk =
+      scaledRes.ok &&
+      parsedScaled !== null &&
+      parsedScaled.ok &&
+      parsedScaled.kind === 'explicit-y' &&
+      approxEqual(parsedScaled.evaluateY(120) ?? NaN, -1) &&
+      approxEqual(evalTrig ?? NaN, -1);
+
+    cases.push({
+      id: 'day10-transformation-lab',
+      name: 'Transformation Lab maps y = x² with h=2 to y = (x - 2)² sitting 2 units right of original',
+      passed: shiftOk && trigShiftOk,
+      expected: 'y = (x - 2)^2 vertex (2,0) & (4,4); -2*sin(x-30)+1 at 120° = -1',
+      actual: `shift=${shiftOk} ("${shiftedRes.ok ? shiftedRes.transformedEquation : shiftedRes.error}"), trigShift=${trigShiftOk} ("${scaledRes.ok ? scaledRes.transformedEquation : scaledRes.error}")`,
+    });
+  }
+
+  // 41. Day 11: PDF page coordinate transform invariance across zoom and rotation
+  {
+    const viewBox: [number, number, number, number] = [20, 40, 615, 882]; // 595 x 842 with non-zero origin
+    const pdfPt = { x: 215.5, y: 492.25 };
+    const rotations = [0, 90, 180, 270] as const;
+    const zooms = [0.5, 1.0, 1.75, 2.4];
+
+    let allRoundTripsOk = true;
+    for (const rot of rotations) {
+      for (const z of zooms) {
+        const tf = createPdfPageTransform(viewBox, z, rot);
+        const vp = tf.pdfToViewport(pdfPt);
+        const back = tf.viewportToPdf(vp);
+        if (!approxEqual(back.x, pdfPt.x, 1e-6) || !approxEqual(back.y, pdfPt.y, 1e-6)) {
+          allRoundTripsOk = false;
+        }
+      }
+    }
+
+    // Visual basis vectors under 0/90/180/270 must be orthonormal
+    const basisOk = rotations.every((r) => {
+      const { right, down } = getPdfVisualBasis(r);
+      const lenR = Math.hypot(right.dx, right.dy);
+      const lenD = Math.hypot(down.dx, down.dy);
+      const dot = right.dx * down.dx + right.dy * down.dy;
+      return approxEqual(lenR, 1) && approxEqual(lenD, 1) && approxEqual(dot, 0);
+    });
+
+    // Page-2 annotation hit test, translate, and lasso intersection
+    const sampleStroke = {
+      id: 'pdf-test-stroke',
+      kind: 'pen' as const,
+      pageNumber: 2,
+      zIndex: 1,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      points: [
+        { x: 100, y: 200 },
+        { x: 140, y: 220 },
+      ],
+      color: '#1F5FBF',
+      widthPt: 2.2,
+      opacity: 0.98,
+    };
+    const hitStroke = hitTestPdfAnnotation(sampleStroke, { x: 120, y: 210 }, 6);
+    const missStroke = !hitTestPdfAnnotation(sampleStroke, { x: 400, y: 400 }, 6);
+    const moved = translatePdfAnnotation(sampleStroke, 25, -15);
+    const movedOk =
+      moved.kind === 'pen' &&
+      approxEqual(moved.points[0].x, 125) &&
+      approxEqual(moved.points[0].y, 185);
+    const lassoOk = doesPdfAnnotationIntersectLasso(sampleStroke, [
+      { x: 90, y: 190 },
+      { x: 160, y: 190 },
+      { x: 160, y: 240 },
+      { x: 90, y: 240 },
+    ]);
+
+    cases.push({
+      id: 'day11-pdf-coordinate-invariance',
+      name: 'PDF page coordinates stay invariant across zoom (0.5x–2.4x), rotations (0°–270°) & MediaBox offsets',
+      passed: allRoundTripsOk && basisOk && hitStroke && missStroke && movedOk && lassoOk,
+      expected: 'All 16 zoom/rotation round-trips exact; orthonormal visual bases; hit/move/lasso ok',
+      actual: `roundTrips=${allRoundTripsOk}, basis=${basisOk}, annotGeom=${hitStroke && missStroke && movedOk && lassoOk}`,
+    });
+  }
+
+  // 42. Day 11: PDF file guardrails & clear error classification (password, damaged, oversized)
+  {
+    const emptyRes = checkReferenceFileSize(0);
+    const warnRes = checkReferenceFileSize(PDF_WARN_SIZE_BYTES + 1024);
+    const rejectRes = checkReferenceFileSize(PDF_MAX_SIZE_BYTES + 1024);
+
+    const validHeader = hasPdfHeaderSignature(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]));
+    const invalidHeader = !hasPdfHeaderSignature(new Uint8Array([0x4e, 0x4f, 0x54, 0x50, 0x44, 0x46]));
+
+    const pwReq = classifyPdfError({ name: 'PasswordException', code: 1, message: 'No password given' });
+    const pwBad = classifyPdfError({ name: 'PasswordException', code: 2, message: 'Incorrect Password' });
+    const dmg = classifyPdfError({ name: 'InvalidPDFException', message: 'Invalid PDF structure' });
+
+    const passed =
+      emptyRes.status === 'reject' &&
+      warnRes.status === 'warn' &&
+      rejectRes.status === 'reject' &&
+      rejectRes.error.kind === 'too-large' &&
+      validHeader &&
+      invalidHeader &&
+      pwReq.kind === 'password-required' &&
+      pwBad.kind === 'password-incorrect' &&
+      dmg.kind === 'damaged';
+
+    cases.push({
+      id: 'day11-pdf-errors-and-size-guards',
+      name: 'PDF error handler classifies password-protected, damaged, empty and oversized files cleanly',
+      passed,
+      expected: 'Empty rejected; >25MB warned; >150MB rejected; password & damaged errors classified',
+      actual: `size=${emptyRes.status}/${warnRes.status}/${rejectRes.status}, header=${validHeader && invalidHeader}, err=${pwReq.kind}/${pwBad.kind}/${dmg.kind}`,
+    });
+  }
+
   const passedCount = cases.filter((c) => c.passed).length;
   return {
     ranAt: new Date().toISOString(),
@@ -1491,5 +2095,165 @@ export function runSelfTests(): SelfTestSuiteResult {
     passedCount,
     failedCount: cases.length - passedCount,
     cases,
+  };
+}
+
+export async function runPdfExportSelfTest(): Promise<SelfTestCaseResult> {
+  const sourceBytes = await createSampleMathWorksheetPdf();
+  const originalSnapshot = sourceBytes.slice();
+
+  const annotations = [
+    {
+      id: 'exp-pen-p2',
+      kind: 'pen' as const,
+      pageNumber: 2,
+      zIndex: 1,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      points: [
+        { x: 100, y: 120, pressure: 0.5 },
+        { x: 180, y: 160, pressure: 0.6 },
+        { x: 240, y: 140, pressure: 0.55 },
+      ],
+      color: '#1F5FBF',
+      widthPt: 2.5,
+      opacity: 0.98,
+    },
+    {
+      id: 'exp-hl-p2',
+      kind: 'highlighter' as const,
+      pageNumber: 2,
+      zIndex: 2,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      points: [
+        { x: 120, y: 200 },
+        { x: 320, y: 200 },
+      ],
+      color: '#FDE047',
+      widthPt: 14,
+      opacity: 0.34,
+    },
+    {
+      id: 'exp-arrow-p2',
+      kind: 'arrow' as const,
+      pageNumber: 2,
+      zIndex: 3,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      start: { x: 150, y: 300 },
+      end: { x: 260, y: 360 },
+      color: '#D9534F',
+      widthPt: 2.5,
+      opacity: 0.98,
+    },
+    {
+      id: 'exp-shape-p2',
+      kind: 'shape' as const,
+      shapeType: 'rectangle' as const,
+      pageNumber: 2,
+      zIndex: 4,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      x: 200,
+      y: 420,
+      width: 90,
+      height: 45,
+      color: '#009E73',
+      fillColor: '#009E73',
+      widthPt: 2,
+      opacity: 0.9,
+      originRotDeg: 90 as const,
+    },
+    {
+      id: 'exp-txt-p2',
+      kind: 'text' as const,
+      pageNumber: 2,
+      zIndex: 5,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      x: 180,
+      y: 520,
+      widthPt: 140,
+      text: 'Rotated page note: y = sin(90°) = 1',
+      fontSizePt: 12,
+      color: '#1B2A4A',
+      backgroundColor: '#FEFEFC',
+      originRotDeg: 90 as const,
+    },
+    {
+      id: 'exp-sticky-p2',
+      kind: 'sticky-note' as const,
+      pageNumber: 2,
+      zIndex: 6,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      x: 340,
+      y: 520,
+      text: 'Check scale on Q3',
+      color: '#FEF08A',
+      expanded: true,
+      originRotDeg: 90 as const,
+    },
+    {
+      id: 'exp-comment-p2',
+      kind: 'comment' as const,
+      pageNumber: 2,
+      zIndex: 7,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+      x: 410,
+      y: 260,
+      numberLabel: 1,
+      author: 'Notes',
+      text: 'Marked example on rotated page 2',
+      resolved: false,
+      color: '#1F5FBF',
+      originRotDeg: 90 as const,
+    },
+  ];
+
+  const exportedUnchangedRot = await exportAnnotatedPdf(
+    sourceBytes,
+    'pdf',
+    'application/pdf',
+    annotations,
+    { userRotation: 0 },
+  );
+  const exportedRotatedPlus90 = await exportAnnotatedPdf(
+    sourceBytes,
+    'pdf',
+    'application/pdf',
+    annotations,
+    { userRotation: 90 },
+  );
+
+  // Source buffer must never be modified byte-for-byte
+  const originalUntouched =
+    sourceBytes.byteLength === originalSnapshot.byteLength &&
+    sourceBytes.every((b, idx) => b === originalSnapshot[idx]);
+
+  const docA = await PDFDocument.load(exportedUnchangedRot);
+  const docB = await PDFDocument.load(exportedRotatedPlus90);
+
+  const pagesA = docA.getPages();
+  const pagesB = docB.getPages();
+
+  const ok =
+    originalUntouched &&
+    pagesA.length === 2 &&
+    pagesA[0].getRotation().angle === 0 &&
+    pagesA[1].getRotation().angle === 90 &&
+    pagesB.length === 2 &&
+    pagesB[0].getRotation().angle === 90 &&
+    pagesB[1].getRotation().angle === 180 &&
+    exportedUnchangedRot.byteLength > sourceBytes.byteLength;
+
+  return {
+    id: 'day11-pdf-lib-export-rotated',
+    name: 'pdf-lib exports a new annotated PDF without altering original, preserving rotated page marks',
+    passed: ok,
+    expected: 'Original untouched; 2 pages; p2 rot 90 -> 180 with +90°; exported bytes grew',
+    actual: `untouched=${originalUntouched}, p2RotA=${pagesA[1].getRotation().angle}, p2RotB=${pagesB[1].getRotation().angle}, bytes=${sourceBytes.byteLength}->${exportedUnchangedRot.byteLength}`,
   };
 }

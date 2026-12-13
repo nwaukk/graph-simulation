@@ -1,20 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   AlignJustify,
   BoxSelect,
+  Calculator,
   Columns2,
   Compass,
   Crosshair,
   DraftingCompass,
   Eraser,
   Expand,
+  FileText,
   FlaskConical,
   Grid,
   GripVertical,
   Hand,
   Highlighter,
   Lasso,
+  LocateFixed,
   MapPin,
   Maximize,
   Minimize2,
@@ -34,8 +38,10 @@ import {
   Slash,
   Sliders,
   SlidersHorizontal,
+  Spline,
   Table2,
   Tablet,
+  Triangle,
   Type,
   Undo2,
   Wrench,
@@ -79,6 +85,8 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
   const activeModal = useAppStore((s) => s.activeModal);
   const undoStack = useAppStore((s) => s.undoStack);
   const redoStack = useAppStore((s) => s.redoStack);
+  const referenceUndoStack = useAppStore((s) => s.referenceUndoStack);
+  const referenceRedoStack = useAppStore((s) => s.referenceRedoStack);
 
   const setActiveTool = useAppStore((s) => s.setActiveTool);
   const selectionMode = useAppStore((s) => s.selectionMode);
@@ -97,6 +105,7 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const setReferenceOpen = useAppStore((s) => s.setReferenceOpen);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
   const dataDrawerOpen = useAppStore((s) => s.dataDrawerOpen);
   const dataDrawerTab = useAppStore((s) => s.dataDrawerTab);
@@ -267,8 +276,8 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
   };
 
   const isGroupVisible = (g: DockToolGroupId) => !dock.hiddenGroups.includes(g);
-  const canUndo = undoStack.length > 0;
-  const canRedo = redoStack.length > 0;
+  const canUndo = undoStack.length > 0 || referenceUndoStack.length > 0;
+  const canRedo = redoStack.length > 0 || referenceRedoStack.length > 0;
 
   const buttonClass = (_active = false) =>
     `inline-flex min-h-[44px] ${
@@ -807,6 +816,83 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
 
               <button
                 type="button"
+                onClick={() => {
+                  if (dataDrawerOpen && dataDrawerTab === 'analysis') {
+                    setDataDrawerOpen(false);
+                  } else {
+                    setDataDrawerTab('analysis');
+                  }
+                }}
+                aria-pressed={dataDrawerOpen && dataDrawerTab === 'analysis'}
+                title="Graph analysis: roots, intercepts, turning points, gradients & tangents"
+                aria-label="Graph analysis"
+                className={buttonClass(dataDrawerOpen && dataDrawerTab === 'analysis')}
+                style={buttonStyle(dataDrawerOpen && dataDrawerTab === 'analysis')}
+              >
+                <Activity className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Analysis</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (dataDrawerOpen && dataDrawerTab === 'transform') {
+                    setDataDrawerOpen(false);
+                  } else {
+                    setDataDrawerTab('transform');
+                  }
+                }}
+                aria-pressed={dataDrawerOpen && dataDrawerTab === 'transform'}
+                title="Transformation laboratory: y = a·f(x − h) + k"
+                aria-label="Transformations"
+                className={buttonClass(dataDrawerOpen && dataDrawerTab === 'transform')}
+                style={buttonStyle(dataDrawerOpen && dataDrawerTab === 'transform')}
+              >
+                <SlidersHorizontal className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Transform</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTool(activeTool === 'trace' ? 'interact' : 'trace')}
+                aria-pressed={activeTool === 'trace'}
+                title="Trace curve with live crosshair (x, y)"
+                aria-label="Trace curve tool"
+                className={buttonClass(activeTool === 'trace')}
+                style={buttonStyle(activeTool === 'trace')}
+              >
+                <LocateFixed className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Trace</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTool(activeTool === 'gradient' ? 'interact' : 'gradient')}
+                aria-pressed={activeTool === 'gradient'}
+                title="Gradient rise/run triangle between two points"
+                aria-label="Gradient triangle tool"
+                className={buttonClass(activeTool === 'gradient')}
+                style={buttonStyle(activeTool === 'gradient')}
+              >
+                <Triangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Gradient</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTool(activeTool === 'tangent' ? 'interact' : 'tangent')}
+                aria-pressed={activeTool === 'tangent'}
+                title="Draw tangent and normal at a chosen point on a curve"
+                aria-label="Tangent and normal tool"
+                className={buttonClass(activeTool === 'tangent')}
+                style={buttonStyle(activeTool === 'tangent')}
+              >
+                <Spline className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Tangent</span>}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setActiveModal(activeModal === 'points' ? 'none' : 'points')}
                 aria-pressed={activeModal === 'points'}
                 title="Plotted points & exact coordinates"
@@ -963,6 +1049,32 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
               >
                 <PanelRight className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {showLabel && <span>Writing only</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setViewMode('graph-and-solver')}
+                aria-pressed={layout.viewMode === 'graph-and-solver'}
+                title="Graph and solver view mode"
+                aria-label="Graph and solver"
+                className={buttonClass(layout.viewMode === 'graph-and-solver')}
+                style={buttonStyle(layout.viewMode === 'graph-and-solver')}
+              >
+                <Calculator className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Graph &amp; solver</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setReferenceOpen(!layout.referenceOpen)}
+                aria-pressed={Boolean(layout.referenceOpen)}
+                title="Open or hide Reference PDF & image workspace"
+                aria-label="Reference PDF workspace"
+                className={buttonClass(Boolean(layout.referenceOpen))}
+                style={buttonStyle(Boolean(layout.referenceOpen))}
+              >
+                <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>PDF / Ref</span>}
               </button>
 
               <button

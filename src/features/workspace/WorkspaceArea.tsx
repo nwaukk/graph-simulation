@@ -6,8 +6,10 @@ import {
   type Layout,
   type PanelImperativeHandle,
 } from 'react-resizable-panels';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { resolveThemePalette } from '../../core/themes';
 import { useAppStore } from '../../state/useAppStore';
+import { ReferenceWorkspacePanel } from '../reference/ReferenceWorkspacePanel';
 import { WORKSPACE_PANEL_REGISTRY } from './panelRegistry';
 import {
   CollapsedPanelRestoreStrip,
@@ -24,6 +26,8 @@ export function WorkspaceArea() {
   const setPanelHidden = useAppStore((s) => s.setPanelHidden);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const setMobileActiveTab = useAppStore((s) => s.setMobileActiveTab);
+  const setReferenceBookletFocus = useAppStore((s) => s.setReferenceBookletFocus);
+  const setReferenceSplitPct = useAppStore((s) => s.setReferenceSplitPct);
   const resetWorkspaceLayout = useAppStore((s) => s.resetWorkspaceLayout);
 
   const palette = resolveThemePalette(appearance);
@@ -31,6 +35,8 @@ export function WorkspaceArea() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const graphPanelRef = useRef<PanelImperativeHandle | null>(null);
   const writingPanelRef = useRef<PanelImperativeHandle | null>(null);
+
+  const [refPanelFullscreen, setRefPanelFullscreen] = useState(false);
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < MOBILE_BREAKPOINT_PX : false,
@@ -45,9 +51,21 @@ export function WorkspaceArea() {
     return () => window.removeEventListener('resize', check);
   }, []);
 
-  // Synchronise imperative panel collapse/expand with store layout state
+  const referenceOpen = Boolean(layout.referenceOpen);
+  const referenceLayout = layout.referenceLayout ?? 'pdf-left';
+  const referenceBookletFocus = layout.referenceBookletFocus ?? 'graph';
+  const referenceSplitPct = layout.referenceSplitPct ?? 45;
+
+  // Reset local panel fullscreen if user closes Reference workspace
   useEffect(() => {
-    if (isMobile) return;
+    if (!referenceOpen && refPanelFullscreen) {
+      setRefPanelFullscreen(false);
+    }
+  }, [referenceOpen, refPanelFullscreen]);
+
+  // Synchronise imperative panel collapse/expand with store layout state (standard booklet view)
+  useEffect(() => {
+    if (isMobile || referenceOpen) return;
     const g = graphPanelRef.current;
     const w = writingPanelRef.current;
     if (!g || !w) return;
@@ -62,11 +80,459 @@ export function WorkspaceArea() {
       if (g.isCollapsed()) g.expand();
       if (w.isCollapsed()) w.expand();
     }
-  }, [isMobile, layout.hiddenPanels.graph, layout.hiddenPanels.writing]);
+  }, [isMobile, referenceOpen, layout.hiddenPanels.graph, layout.hiddenPanels.writing]);
 
   const graphDef = WORKSPACE_PANEL_REGISTRY.graph;
   const writingDef = WORKSPACE_PANEL_REGISTRY.writing;
+  const solverDef = WORKSPACE_PANEL_REGISTRY.solver;
+  const refDef = WORKSPACE_PANEL_REGISTRY.reference;
+  const isGraphAndSolver = layout.viewMode === 'graph-and-solver';
+  const rightDef = isGraphAndSolver ? solverDef : writingDef;
 
+  const renderReferenceNode = () => (
+    <ErrorBoundary panelName="Reference PDF">
+      <ReferenceWorkspacePanel
+        panelFullscreen={refPanelFullscreen}
+        onTogglePanelFullscreen={() => setRefPanelFullscreen((prev) => !prev)}
+      />
+    </ErrorBoundary>
+  );
+
+  // Mobile (< 768px): Graph, Writing/Solver and PDF tabs with zero sideways page scrolling
+  if (isMobile) {
+    const activeTab = layout.mobileActiveTab;
+    const secondTabKey = isGraphAndSolver ? 'solver' : 'writing';
+    const isSecondTabActive = activeTab === secondTabKey;
+
+    return (
+      <main
+        ref={containerRef}
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        style={{ backgroundColor: palette.deskBg }}
+      >
+        <div
+          role="tablist"
+          aria-label="Booklet pages"
+          className="flex shrink-0 border-b"
+          style={{
+            backgroundColor: palette.surfaceBg,
+            borderColor: palette.borderColor,
+          }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'graph'}
+            onClick={() => setMobileActiveTab('graph')}
+            className="min-h-[44px] flex-1 border-b-2 px-3 py-2 text-sm font-bold transition-colors"
+            style={{
+              borderColor: activeTab === 'graph' ? palette.accent : 'transparent',
+              color: activeTab === 'graph' ? palette.accent : palette.textMuted,
+            }}
+          >
+            {graphDef.shortTitle}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isSecondTabActive}
+            onClick={() => setMobileActiveTab(secondTabKey)}
+            className="min-h-[44px] flex-1 border-b-2 px-3 py-2 text-sm font-bold transition-colors"
+            style={{
+              borderColor: isSecondTabActive ? palette.accent : 'transparent',
+              color: isSecondTabActive ? palette.accent : palette.textMuted,
+            }}
+          >
+            {rightDef.shortTitle}
+          </button>
+          {referenceOpen && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'reference'}
+              onClick={() => setMobileActiveTab('reference')}
+              className="min-h-[44px] flex-1 border-b-2 px-3 py-2 text-sm font-bold transition-colors"
+              style={{
+                borderColor: activeTab === 'reference' ? palette.accent : 'transparent',
+                color: activeTab === 'reference' ? palette.accent : palette.textMuted,
+              }}
+            >
+              {refDef.shortTitle}
+            </button>
+          )}
+        </div>
+
+        {/* Keep views mounted inside relative stack so switching tabs loses nothing */}
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <div
+            role="tabpanel"
+            aria-label={graphDef.title}
+            className={`absolute inset-0 ${activeTab === 'graph' ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}
+          >
+            <WorkspacePanelFrame
+              panelId="graph"
+              title={graphDef.title}
+              palette={palette}
+              canHide={false}
+              isSoleVisible={false}
+              onHide={() => {}}
+              onRestoreBoth={() => setViewMode('split')}
+            >
+              {graphDef.render(notebook)}
+            </WorkspacePanelFrame>
+          </div>
+
+          {!isGraphAndSolver ? (
+            <div
+              role="tabpanel"
+              aria-label={writingDef.title}
+              className={`absolute inset-0 ${activeTab === 'writing' ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}
+            >
+              <WorkspacePanelFrame
+                panelId="writing"
+                title={writingDef.title}
+                palette={palette}
+                canHide={false}
+                isSoleVisible={false}
+                onHide={() => {}}
+                onRestoreBoth={() => setViewMode('split')}
+              >
+                {writingDef.render(notebook)}
+              </WorkspacePanelFrame>
+            </div>
+          ) : (
+            <div
+              role="tabpanel"
+              aria-label={solverDef.title}
+              className={`absolute inset-0 ${activeTab === 'solver' ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}
+            >
+              {solverDef.render(notebook)}
+            </div>
+          )}
+
+          {referenceOpen && (
+            <div
+              role="tabpanel"
+              aria-label={refDef.title}
+              className={`absolute inset-0 ${activeTab === 'reference' ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}
+            >
+              {renderReferenceNode()}
+            </div>
+          )}
+        </div>
+      </main>
+    );
+  }
+
+  // Desktop & Tablet with Reference PDF Workspace open
+  if (referenceOpen) {
+    // Layouts 4 & 5 (+ fullscreen toggle): PDF only or Full Annotation Studio
+    if (refPanelFullscreen || referenceLayout === 'pdf-only' || referenceLayout === 'pdf-annotate') {
+      return (
+        <main
+          ref={containerRef}
+          className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-hidden"
+          style={{ backgroundColor: palette.deskBg }}
+          aria-label="Reference PDF workspace"
+        >
+          <div className="min-h-0 min-w-0 flex-1">{renderReferenceNode()}</div>
+        </main>
+      );
+    }
+
+    // Layout 3: PDF with both pages side by side (PDF | Graph | Writing)
+    if (referenceLayout === 'pdf-both-pages') {
+      const refSize = Math.max(22, Math.min(50, referenceSplitPct));
+      const rem = (100 - refSize) / 2;
+      return (
+        <main
+          ref={containerRef}
+          className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-hidden"
+          style={{ backgroundColor: palette.deskBg }}
+          aria-label="Reference PDF with both booklet pages"
+        >
+          <Group
+            key="ref-both-pages"
+            orientation="horizontal"
+            defaultLayout={{ reference: refSize, graph: rem, writing: rem }}
+            onLayoutChanged={(nextLayout, meta) => {
+              if (!meta.isUserInteraction) return;
+              if (typeof nextLayout.reference === 'number') {
+                setReferenceSplitPct(nextLayout.reference);
+              }
+            }}
+            className="min-h-0 min-w-0 flex-1"
+          >
+            <Panel id="reference" defaultSize={`${refSize}%`} minSize="22%">
+              {renderReferenceNode()}
+            </Panel>
+
+            <Separator
+              aria-label="Resize PDF and Graph page"
+              className="relative z-10 flex w-[6px] shrink-0 cursor-col-resize items-center justify-center"
+              style={{ backgroundColor: palette.borderColor }}
+            >
+              <div
+                aria-hidden="true"
+                className="h-8 w-[2px] rounded-full"
+                style={{ backgroundColor: palette.textMuted }}
+              />
+            </Separator>
+
+            <Panel id="graph" defaultSize={`${rem}%`} minSize="20%">
+              <WorkspacePanelFrame
+                panelId="graph"
+                title={graphDef.title}
+                palette={palette}
+                canHide={false}
+                isSoleVisible={false}
+                onHide={() => {}}
+                onRestoreBoth={() => {}}
+              >
+                {graphDef.render(notebook)}
+              </WorkspacePanelFrame>
+            </Panel>
+
+            <Separator
+              aria-label="Resize Graph and Writing page"
+              className="relative z-10 flex w-[6px] shrink-0 cursor-col-resize items-center justify-center"
+              style={{ backgroundColor: palette.borderColor }}
+            >
+              <div
+                aria-hidden="true"
+                className="h-8 w-[2px] rounded-full"
+                style={{ backgroundColor: palette.textMuted }}
+              />
+            </Separator>
+
+            <Panel id="writing" defaultSize={`${rem}%`} minSize="20%">
+              {isGraphAndSolver ? (
+                solverDef.render(notebook)
+              ) : (
+                <WorkspacePanelFrame
+                  panelId="writing"
+                  title={writingDef.title}
+                  palette={palette}
+                  canHide={false}
+                  isSoleVisible={false}
+                  onHide={() => {}}
+                  onRestoreBoth={() => {}}
+                >
+                  {writingDef.render(notebook)}
+                </WorkspacePanelFrame>
+              )}
+            </Panel>
+          </Group>
+        </main>
+      );
+    }
+
+    // Layout 2: PDF above booklet (PDF on top, Graph + Writing split below)
+    if (referenceLayout === 'pdf-above') {
+      const topSize = Math.max(25, Math.min(72, referenceSplitPct));
+      return (
+        <main
+          ref={containerRef}
+          className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-hidden"
+          style={{ backgroundColor: palette.deskBg }}
+          aria-label="Reference PDF above booklet"
+        >
+          <Group
+            key="ref-above"
+            orientation="vertical"
+            defaultLayout={{ reference: topSize, booklet: 100 - topSize }}
+            onLayoutChanged={(nextLayout, meta) => {
+              if (!meta.isUserInteraction) return;
+              if (typeof nextLayout.reference === 'number') {
+                setReferenceSplitPct(nextLayout.reference);
+              }
+            }}
+            className="min-h-0 min-w-0 flex-1"
+          >
+            <Panel id="reference" defaultSize={`${topSize}%`} minSize="24%">
+              {renderReferenceNode()}
+            </Panel>
+
+            <Separator
+              aria-label="Resize PDF and booklet height"
+              className="relative z-10 flex h-[6px] shrink-0 cursor-row-resize items-center justify-center"
+              style={{ backgroundColor: palette.borderColor }}
+            >
+              <div
+                aria-hidden="true"
+                className="h-[2px] w-8 rounded-full"
+                style={{ backgroundColor: palette.textMuted }}
+              />
+            </Separator>
+
+            <Panel id="booklet" defaultSize={`${100 - topSize}%`} minSize="24%">
+              <Group
+                orientation="horizontal"
+                defaultLayout={{ graph: 50, writing: 50 }}
+                className="h-full min-h-0 min-w-0 flex-1"
+              >
+                <Panel id="graph" defaultSize="50%" minSize="22%">
+                  <WorkspacePanelFrame
+                    panelId="graph"
+                    title={graphDef.title}
+                    palette={palette}
+                    canHide={false}
+                    isSoleVisible={false}
+                    onHide={() => {}}
+                    onRestoreBoth={() => {}}
+                  >
+                    {graphDef.render(notebook)}
+                  </WorkspacePanelFrame>
+                </Panel>
+
+                <Separator
+                  aria-label="Resize Graph and Writing panels"
+                  className="relative z-10 flex w-[6px] shrink-0 cursor-col-resize items-center justify-center"
+                  style={{ backgroundColor: palette.borderColor }}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="h-8 w-[2px] rounded-full"
+                    style={{ backgroundColor: palette.textMuted }}
+                  />
+                </Separator>
+
+                <Panel id="writing" defaultSize="50%" minSize="22%">
+                  {isGraphAndSolver ? (
+                    solverDef.render(notebook)
+                  ) : (
+                    <WorkspacePanelFrame
+                      panelId="writing"
+                      title={writingDef.title}
+                      palette={palette}
+                      canHide={false}
+                      isSoleVisible={false}
+                      onHide={() => {}}
+                      onRestoreBoth={() => {}}
+                    >
+                      {writingDef.render(notebook)}
+                    </WorkspacePanelFrame>
+                  )}
+                </Panel>
+              </Group>
+            </Panel>
+          </Group>
+        </main>
+      );
+    }
+
+    // Layout 1 (default): PDF left beside Graph or Writing page (quick page switcher on right)
+    return (
+      <main
+        ref={containerRef}
+        className="flex min-h-0 min-w-0 flex-1 items-stretch overflow-hidden"
+        style={{ backgroundColor: palette.deskBg }}
+        aria-label="Reference PDF beside booklet page"
+      >
+        <Group
+          key="ref-left"
+          orientation="horizontal"
+          defaultLayout={{ reference: referenceSplitPct, booklet: 100 - referenceSplitPct }}
+          onLayoutChanged={(nextLayout, meta) => {
+            if (!meta.isUserInteraction) return;
+            if (typeof nextLayout.reference === 'number') {
+              setReferenceSplitPct(nextLayout.reference);
+            }
+          }}
+          className="min-h-0 min-w-0 flex-1"
+        >
+          <Panel id="reference" defaultSize={`${referenceSplitPct}%`} minSize="25%">
+            {renderReferenceNode()}
+          </Panel>
+
+          <Separator
+            aria-label="Resize Reference PDF and booklet panel"
+            className="relative z-10 flex w-[6px] shrink-0 cursor-col-resize items-center justify-center"
+            style={{ backgroundColor: palette.borderColor }}
+          >
+            <div
+              aria-hidden="true"
+              className="h-8 w-[2px] rounded-full"
+              style={{ backgroundColor: palette.textMuted }}
+            />
+          </Separator>
+
+          <Panel id="booklet" defaultSize={`${100 - referenceSplitPct}%`} minSize="25%">
+            <div className="flex h-full min-h-0 flex-col">
+              <div
+                className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5"
+                style={{
+                  backgroundColor: palette.surfaceBg,
+                  borderColor: palette.borderColor,
+                }}
+              >
+                <div className="flex items-center gap-1" role="tablist" aria-label="Booklet page beside PDF">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={referenceBookletFocus === 'graph' && !isGraphAndSolver}
+                    onClick={() => {
+                      if (isGraphAndSolver) setViewMode('split');
+                      setReferenceBookletFocus('graph');
+                    }}
+                    className="min-h-[32px] whitespace-nowrap rounded px-2.5 text-xs font-bold transition-colors"
+                    style={
+                      referenceBookletFocus === 'graph' && !isGraphAndSolver
+                        ? { backgroundColor: palette.accent, color: palette.accentContrast }
+                        : { color: palette.textPrimary }
+                    }
+                  >
+                    Graph page
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={referenceBookletFocus === 'writing' && !isGraphAndSolver}
+                    onClick={() => {
+                      if (isGraphAndSolver) setViewMode('split');
+                      setReferenceBookletFocus('writing');
+                    }}
+                    className="min-h-[32px] whitespace-nowrap rounded px-2.5 text-xs font-bold transition-colors"
+                    style={
+                      referenceBookletFocus === 'writing' && !isGraphAndSolver
+                        ? { backgroundColor: palette.accent, color: palette.accentContrast }
+                        : { color: palette.textPrimary }
+                    }
+                  >
+                    Writing page
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isGraphAndSolver}
+                    onClick={() => setViewMode(isGraphAndSolver ? 'split' : 'graph-and-solver')}
+                    className="min-h-[32px] whitespace-nowrap rounded px-2.5 text-xs font-bold transition-colors"
+                    style={
+                      isGraphAndSolver
+                        ? { backgroundColor: palette.accent, color: palette.accentContrast }
+                        : { color: palette.textPrimary }
+                    }
+                  >
+                    Solver
+                  </button>
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-hidden">
+                {isGraphAndSolver
+                  ? solverDef.render(notebook)
+                  : referenceBookletFocus === 'writing'
+                    ? writingDef.render(notebook)
+                    : graphDef.render(notebook)}
+              </div>
+            </div>
+          </Panel>
+        </Group>
+      </main>
+    );
+  }
+
+  // Standard Booklet View (no Reference panel open)
   const bothHidden = layout.hiddenPanels.graph && layout.hiddenPanels.writing;
 
   if (bothHidden) {
@@ -114,94 +580,6 @@ export function WorkspaceArea() {
     );
   }
 
-  // Mobile (< 768px): Graph and Writing tabs with zero sideways page scrolling
-  if (isMobile) {
-    const activeTab = layout.mobileActiveTab;
-    return (
-      <main
-        ref={containerRef}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-        style={{ backgroundColor: palette.deskBg }}
-      >
-        <div
-          role="tablist"
-          aria-label="Booklet pages"
-          className="flex shrink-0 border-b"
-          style={{
-            backgroundColor: palette.surfaceBg,
-            borderColor: palette.borderColor,
-          }}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'graph'}
-            onClick={() => setMobileActiveTab('graph')}
-            className="min-h-[44px] flex-1 border-b-2 px-3 py-2 text-sm font-bold transition-colors"
-            style={{
-              borderColor: activeTab === 'graph' ? palette.accent : 'transparent',
-              color: activeTab === 'graph' ? palette.accent : palette.textMuted,
-            }}
-          >
-            {graphDef.shortTitle}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'writing'}
-            onClick={() => setMobileActiveTab('writing')}
-            className="min-h-[44px] flex-1 border-b-2 px-3 py-2 text-sm font-bold transition-colors"
-            style={{
-              borderColor: activeTab === 'writing' ? palette.accent : 'transparent',
-              color: activeTab === 'writing' ? palette.accent : palette.textMuted,
-            }}
-          >
-            {writingDef.shortTitle}
-          </button>
-        </div>
-
-        {/* Keep both views mounted inside relative stack so switching tabs loses nothing */}
-        <div className="relative min-h-0 flex-1 overflow-hidden">
-          <div
-            role="tabpanel"
-            aria-label={graphDef.title}
-            className={`absolute inset-0 ${activeTab === 'graph' ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}
-          >
-            <WorkspacePanelFrame
-              panelId="graph"
-              title={graphDef.title}
-              palette={palette}
-              canHide={false}
-              isSoleVisible={false}
-              onHide={() => {}}
-              onRestoreBoth={() => setViewMode('split')}
-            >
-              {graphDef.render(notebook)}
-            </WorkspacePanelFrame>
-          </div>
-
-          <div
-            role="tabpanel"
-            aria-label={writingDef.title}
-            className={`absolute inset-0 ${activeTab === 'writing' ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'}`}
-          >
-            <WorkspacePanelFrame
-              panelId="writing"
-              title={writingDef.title}
-              palette={palette}
-              canHide={false}
-              isSoleVisible={false}
-              onHide={() => {}}
-              onRestoreBoth={() => setViewMode('split')}
-            >
-              {writingDef.render(notebook)}
-            </WorkspacePanelFrame>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
   // Desktop & Tablet: Resizable, collapsible split panels
   const defaultLayout: Layout = {
     graph: layout.hiddenPanels.graph ? 0 : layout.hiddenPanels.writing ? 100 : layout.splitSizes.graph,
@@ -224,6 +602,7 @@ export function WorkspaceArea() {
       )}
 
       <Group
+        key="booklet-standard"
         orientation="horizontal"
         defaultLayout={defaultLayout}
         onLayoutChanged={(nextLayout, meta) => {
@@ -289,7 +668,7 @@ export function WorkspaceArea() {
           id="writing"
           panelRef={writingPanelRef}
           defaultSize={`${layout.splitSizes.writing}%`}
-          minSize={writingDef.minSize}
+          minSize={rightDef.minSize}
           collapsible
           collapsedSize={0}
           onResize={(size) => {
@@ -298,23 +677,27 @@ export function WorkspaceArea() {
             }
           }}
         >
-          <WorkspacePanelFrame
-            panelId="writing"
-            title={writingDef.title}
-            palette={palette}
-            canHide={!layout.hiddenPanels.graph}
-            isSoleVisible={layout.hiddenPanels.graph}
-            onHide={() => setPanelHidden('writing', true)}
-            onRestoreBoth={() => setViewMode('split')}
-          >
-            {writingDef.render(notebook)}
-          </WorkspacePanelFrame>
+          {isGraphAndSolver ? (
+            solverDef.render(notebook)
+          ) : (
+            <WorkspacePanelFrame
+              panelId="writing"
+              title={writingDef.title}
+              palette={palette}
+              canHide={!layout.hiddenPanels.graph}
+              isSoleVisible={layout.hiddenPanels.graph}
+              onHide={() => setPanelHidden('writing', true)}
+              onRestoreBoth={() => setViewMode('split')}
+            >
+              {writingDef.render(notebook)}
+            </WorkspacePanelFrame>
+          )}
         </Panel>
       </Group>
 
       {layout.hiddenPanels.writing && (
         <CollapsedPanelRestoreStrip
-          title="Writing"
+          title={rightDef.shortTitle}
           palette={palette}
           onRestore={() => setPanelHidden('writing', false)}
         />
