@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AlertCircle, Crosshair, Plus, Trash2, X } from 'lucide-react';
+import { resolveActiveGraphPage } from '../../core/notebooks';
 import { formatCleanNumber } from '../../core/scalesAndAxes';
 import { resolveThemePalette } from '../../core/themes';
 import {
@@ -13,6 +14,7 @@ export function PointsDialog() {
   const activeModal = useAppStore((s) => s.activeModal);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
   const appearance = useAppStore((s) => s.appearance);
   const pointSnapEnabled = useAppStore((s) => s.pointSnapEnabled);
   const setPointSnapEnabled = useAppStore((s) => s.setPointSnapEnabled);
@@ -23,6 +25,7 @@ export function PointsDialog() {
   const deletePlottedPoint = useAppStore((s) => s.deletePlottedPoint);
   const clearPlottedPoints = useAppStore((s) => s.clearPlottedPoints);
   const setActiveTool = useAppStore((s) => s.setActiveTool);
+  const hideCoordinates = useAppStore((s) => s.teaching.hideCoordinates);
 
   const [xInput, setXInput] = useState('');
   const [yInput, setYInput] = useState('');
@@ -36,7 +39,7 @@ export function PointsDialog() {
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const palette = resolveThemePalette(appearance);
-  const graphPage = notebook.pages.find((p) => p.kind === 'graph');
+  const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
 
   if (activeModal !== 'points' || !graphPage || graphPage.kind !== 'graph') {
     return null;
@@ -343,6 +346,7 @@ export function PointsDialog() {
                     key={pt.id}
                     pageId={graphPage.id}
                     point={pt}
+                    hideCoordinates={hideCoordinates}
                     isSelected={selectedPointId === pt.id}
                     confirmingDelete={confirmDeleteId === pt.id}
                     palette={palette}
@@ -385,6 +389,7 @@ export function PointsDialog() {
 interface PointRowProps {
   pageId: string;
   point: PlottedPointObject;
+  hideCoordinates: boolean;
   isSelected: boolean;
   confirmingDelete: boolean;
   palette: ReturnType<typeof resolveThemePalette>;
@@ -400,6 +405,7 @@ interface PointRowProps {
 
 function PointRow({
   point,
+  hideCoordinates,
   isSelected,
   confirmingDelete,
   palette,
@@ -463,43 +469,58 @@ function PointRow({
           }}
         />
 
-        <span className="text-xs font-bold">(</span>
-        <input
-          type="text"
-          aria-label="Point X coordinate"
-          inputMode="decimal"
-          value={xText}
-          onChange={(e) => {
-            setXText(e.target.value);
-            if (rowError) setRowError(null);
-          }}
-          onBlur={commitCoords}
-          className="min-h-[36px] w-16 rounded border px-2 text-xs font-bold tabular-nums"
-          style={{
-            backgroundColor: palette.surfaceBg,
-            borderColor: rowError ? '#D9534F' : palette.borderColor,
-            color: palette.textPrimary,
-          }}
-        />
-        <span className="text-xs font-bold">,</span>
-        <input
-          type="text"
-          aria-label="Point Y coordinate"
-          inputMode="decimal"
-          value={yText}
-          onChange={(e) => {
-            setYText(e.target.value);
-            if (rowError) setRowError(null);
-          }}
-          onBlur={commitCoords}
-          className="min-h-[36px] w-16 rounded border px-2 text-xs font-bold tabular-nums"
-          style={{
-            backgroundColor: palette.surfaceBg,
-            borderColor: rowError ? '#D9534F' : palette.borderColor,
-            color: palette.textPrimary,
-          }}
-        />
-        <span className="text-xs font-bold">)</span>
+        {hideCoordinates ? (
+          <span
+            className="inline-flex min-h-[36px] items-center rounded border px-2.5 text-xs italic"
+            style={{
+              backgroundColor: palette.surfaceBg,
+              borderColor: palette.borderColor,
+              color: palette.textMuted,
+            }}
+          >
+            Coordinates hidden
+          </span>
+        ) : (
+          <>
+            <span className="text-xs font-bold">(</span>
+            <input
+              type="text"
+              aria-label="Point X coordinate"
+              inputMode="decimal"
+              value={xText}
+              onChange={(e) => {
+                setXText(e.target.value);
+                if (rowError) setRowError(null);
+              }}
+              onBlur={commitCoords}
+              className="min-h-[36px] w-16 rounded border px-2 text-xs font-bold tabular-nums"
+              style={{
+                backgroundColor: palette.surfaceBg,
+                borderColor: rowError ? '#D9534F' : palette.borderColor,
+                color: palette.textPrimary,
+              }}
+            />
+            <span className="text-xs font-bold">,</span>
+            <input
+              type="text"
+              aria-label="Point Y coordinate"
+              inputMode="decimal"
+              value={yText}
+              onChange={(e) => {
+                setYText(e.target.value);
+                if (rowError) setRowError(null);
+              }}
+              onBlur={commitCoords}
+              className="min-h-[36px] w-16 rounded border px-2 text-xs font-bold tabular-nums"
+              style={{
+                backgroundColor: palette.surfaceBg,
+                borderColor: rowError ? '#D9534F' : palette.borderColor,
+                color: palette.textPrimary,
+              }}
+            />
+            <span className="text-xs font-bold">)</span>
+          </>
+        )}
 
         <select
           aria-label="Point marker style"

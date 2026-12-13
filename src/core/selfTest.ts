@@ -128,6 +128,44 @@ import {
   GRAPH_MINOR_STEP_MM,
 } from './types';
 import { clampFloatingDockPosition } from './workspace';
+import {
+  buildConstructionScene,
+  computeDynamicDemoSnapshot,
+  FORMULA_REFERENCE_TOPICS,
+  formatGradientHudRespectingPrivacy,
+  formatInterceptLabelRespectingPrivacy,
+  formatLegendItemRespectingPrivacy,
+  formatPointTextRespectingPrivacy,
+  formatQuadraticSummarySolution,
+  formatTraceHudRespectingPrivacy,
+  getAnimationStepCount,
+  TEACHING_CHECKLIST_ITEMS,
+} from './teaching';
+import {
+  buildGeneratedBookletPage,
+  createDefaultBlankPaperOptions,
+  resolveBlankPaperDimensionsMm,
+} from './blankPaperGenerator';
+import {
+  createAddPageCommand,
+  createBlankGraphPage,
+  createDeletePageCommand,
+  createDuplicatePageCommand,
+  createNewNotebook,
+  createReorderPagesCommand,
+} from './notebooks';
+import {
+  exportPagesToPdfBytes,
+  exportPageToSvgString,
+  mmToPdfPoints,
+  paperMmPointToPdfPoint,
+  PDF_POINTS_PER_MM,
+} from './pageExport';
+import {
+  parseAndValidateProjectBackup,
+  serializeProjectBackup,
+} from './projectBackup';
+import { createDefaultWorkspacePreferences } from './storage';
 
 export interface SelfTestCaseResult {
   id: string;
@@ -2088,6 +2126,467 @@ export function runSelfTests(): SelfTestSuiteResult {
     });
   }
 
+  // 43. Day 12: Construction animations (Linear, Quadratic, Simultaneous)
+  {
+    const nb = createDefaultNotebook();
+    const graphPage = nb.pages[0];
+    if (graphPage.kind !== 'graph') throw new Error('Expected page 0 to be graph');
+    const graphConfig = graphPage.config;
+    const eqLinear = {
+      id: 'd12-eq-lin',
+      kind: 'equation' as const,
+      zIndex: 1,
+      createdAt: '2026-12-13T00:00:00.000Z',
+      expression: 'y = 2x + 3',
+      label: 'L1',
+      color: '#1F5FBF',
+      lineStyle: 'solid' as const,
+      visible: true,
+      angleUnit: 'deg' as const,
+      showLegend: true,
+    };
+    const eqQuad = {
+      id: 'd12-eq-quad',
+      kind: 'equation' as const,
+      zIndex: 2,
+      createdAt: '2026-12-13T00:00:00.000Z',
+      expression: 'y = x^2 - 4x + 3',
+      label: 'Q1',
+      color: '#C0392B',
+      lineStyle: 'solid' as const,
+      visible: true,
+      angleUnit: 'deg' as const,
+      showLegend: true,
+    };
+    const eqSim1 = {
+      id: 'd12-eq-s1',
+      kind: 'equation' as const,
+      zIndex: 3,
+      createdAt: '2026-12-13T00:00:00.000Z',
+      expression: '2x + y = 8',
+      label: 'S1',
+      color: '#1F5FBF',
+      lineStyle: 'solid' as const,
+      visible: true,
+      angleUnit: 'deg' as const,
+      showLegend: true,
+    };
+    const eqSim2 = {
+      id: 'd12-eq-s2',
+      kind: 'equation' as const,
+      zIndex: 4,
+      createdAt: '2026-12-13T00:00:00.000Z',
+      expression: 'x + y = 5',
+      label: 'S2',
+      color: '#15803D',
+      lineStyle: 'solid' as const,
+      visible: true,
+      angleUnit: 'deg' as const,
+      showLegend: true,
+    };
+
+    const linScene = buildConstructionScene('linear', [eqLinear], graphConfig);
+    const quadScene = buildConstructionScene('quadratic', [eqQuad], graphConfig);
+    const simScene = buildConstructionScene('simultaneous', [eqSim1, eqSim2], graphConfig);
+
+    const linOk =
+      linScene.kind === 'linear' &&
+      linScene.steps.length === 5 &&
+      getAnimationStepCount('linear') === 5 &&
+      approxEqual(linScene.m, 2, 1e-9) &&
+      approxEqual(linScene.c, 3, 1e-9) &&
+      approxEqual(linScene.yIntercept.y, 3, 1e-9) &&
+      linScene.xIntercept !== null &&
+      approxEqual(linScene.xIntercept.x, -1.5, 1e-9) &&
+      linScene.tableRows.length >= 2 &&
+      linScene.segments.length >= 1;
+
+    const quadOk =
+      quadScene.kind === 'quadratic' &&
+      quadScene.steps.length === 5 &&
+      getAnimationStepCount('quadratic') === 5 &&
+      approxEqual(quadScene.turningPoint.x, 2, 1e-9) &&
+      approxEqual(quadScene.turningPoint.y, -1, 1e-9) &&
+      quadScene.turningPoint.extremum === 'minimum' &&
+      quadScene.hasRealRoots &&
+      quadScene.roots.length === 2 &&
+      approxEqual(quadScene.roots[0], 1, 1e-6) &&
+      approxEqual(quadScene.roots[1], 3, 1e-6) &&
+      approxEqual(quadScene.axisOfSymmetryX, 2, 1e-9);
+
+    const simOk =
+      simScene.kind === 'simultaneous' &&
+      simScene.steps.length === 5 &&
+      getAnimationStepCount('simultaneous') === 5 &&
+      simScene.relationKind === 'unique' &&
+      simScene.intersections.length === 1 &&
+      approxEqual(simScene.intersections[0].x, 3, 1e-6) &&
+      approxEqual(simScene.intersections[0].y, 2, 1e-6);
+
+    cases.push({
+      id: 'day12-construction-animations',
+      name: 'Day 12 construction animations build 5-step scenes for Linear, Quadratic and Simultaneous graphs',
+      passed: linOk && quadOk && simOk,
+      expected: 'Linear m=2,c=3,x=-1.5; Quad vertex (2,-1), roots [1,3]; Sim (3,2); each 5 steps',
+      actual: `lin=${linOk}, quad=${quadOk}, sim=${simOk}`,
+    });
+  }
+
+  // 44. Day 12: Dynamic demos keep saved config immutable and obey reduced-motion snapping
+  {
+    const nb = createDefaultNotebook();
+    const graphPage = nb.pages[0];
+    if (graphPage.kind !== 'graph') throw new Error('Expected page 0 to be graph');
+    const baseConfig = graphPage.config;
+    const beforeSnapshot = JSON.stringify(baseConfig);
+
+    const axisMotion = computeDynamicDemoSnapshot('axis-movement', 1, 0.5, baseConfig, false);
+    const axisReduced = computeDynamicDemoSnapshot('axis-movement', 1, 0.2, baseConfig, true);
+    const axisTarget = computeDynamicDemoSnapshot('axis-movement', 1, 1.0, baseConfig, false);
+
+    const scaleMotion = computeDynamicDemoSnapshot('scale-change', 2, 0.5, baseConfig, false);
+    const scaleReduced = computeDynamicDemoSnapshot('scale-change', 2, 0.1, baseConfig, true);
+    const scaleTarget = computeDynamicDemoSnapshot('scale-change', 2, 1.0, baseConfig, false);
+
+    const gradRun = computeDynamicDemoSnapshot('gradient-triangle', 1, 0.5, baseConfig, false, {
+      p1: { x: 0, y: 1 },
+      p2: { x: 3, y: 7 },
+    });
+    const gradDone = computeDynamicDemoSnapshot('gradient-triangle', 3, 1.0, baseConfig, false, {
+      p1: { x: 0, y: 1 },
+      p2: { x: 3, y: 7 },
+    });
+
+    const afterSnapshot = JSON.stringify(baseConfig);
+    const immutableOk = beforeSnapshot === afterSnapshot;
+
+    const axisReducedSnapsOk =
+      Boolean(axisReduced.configOverride) &&
+      Boolean(axisTarget.configOverride) &&
+      approxEqual(axisReduced.configOverride!.originMm.x, axisTarget.configOverride!.originMm.x, 1e-9) &&
+      approxEqual(axisReduced.configOverride!.originMm.y, axisTarget.configOverride!.originMm.y, 1e-9);
+
+    const scaleReducedSnapsOk =
+      Boolean(scaleMotion.configOverride) &&
+      Boolean(scaleReduced.configOverride) &&
+      Boolean(scaleTarget.configOverride) &&
+      approxEqual(scaleReduced.configOverride!.scaleY.units, scaleTarget.configOverride!.scaleY.units, 1e-9);
+
+    const gradientStepsOk =
+      Boolean(gradRun.gradientOverride) &&
+      approxEqual(gradRun.gradientOverride!.runFraction, 0.5, 1e-9) &&
+      approxEqual(gradRun.gradientOverride!.riseFraction, 0, 1e-9) &&
+      Boolean(gradDone.gradientOverride?.showResult) &&
+      gradDone.gradientOverride!.formulaText.includes('2');
+
+    const axisMidDiffers =
+      Boolean(axisMotion.configOverride) &&
+      (axisMotion.configOverride!.originMm.x !== baseConfig.originMm.x ||
+        axisMotion.configOverride!.originMm.y !== baseConfig.originMm.y);
+
+    cases.push({
+      id: 'day12-dynamic-demos-and-immutability',
+      name: 'Day 12 dynamic demos never mutate saved GraphPageConfig and snap cleanly under reduced motion',
+      passed: immutableOk && axisReducedSnapsOk && scaleReducedSnapsOk && gradientStepsOk && axisMidDiffers,
+      expected: 'baseConfig JSON identical before/after; reduced-motion snaps to step target; gradient phases progress',
+      actual: `immutable=${immutableOk}, axisSnap=${axisReducedSnapsOk}, scaleSnap=${scaleReducedSnapsOk}, grad=${gradientStepsOk}, mid=${axisMidDiffers}`,
+    });
+  }
+
+  // 45. Day 12: Zero-leak answer masking, 12-step checklist & 6 formula topics
+  {
+    const maskedPt = formatPointTextRespectingPrivacy({ x: 3, y: -7 }, true, 'P1');
+    const maskedPtNoLabel = formatPointTextRespectingPrivacy({ x: 3, y: -7 }, true);
+    const maskedLegend = formatLegendItemRespectingPrivacy(
+      { expression: 'y = 2x + 3', label: 'Line A' },
+      0,
+      true,
+    );
+    const maskedTrace = formatTraceHudRespectingPrivacy({ x: 2.5, y: 8 }, true);
+    const maskedGradSol = formatGradientHudRespectingPrivacy(
+      { x: 0, y: 3 },
+      { x: 2, y: 7 },
+      false,
+      true,
+    );
+    const maskedGradCoordsOnly = formatGradientHudRespectingPrivacy(
+      { x: 0, y: 3 },
+      { x: 2, y: 7 },
+      true,
+      false,
+    );
+    const maskedIntSol = formatInterceptLabelRespectingPrivacy('y-int', { x: 0, y: 3 }, false, true);
+    const maskedIntCoords = formatInterceptLabelRespectingPrivacy('y-int', { x: 0, y: 3 }, true, false);
+    const maskedQuadSol = formatQuadraticSummarySolution([1, 3], true, true);
+
+    const noLeaks =
+      !maskedPt.includes('3') &&
+      !maskedPt.includes('-7') &&
+      maskedPtNoLabel === 'Hidden' &&
+      maskedLegend.masked &&
+      !maskedLegend.text.includes('2x') &&
+      !maskedLegend.text.includes('3') &&
+      !maskedTrace.includes('2.5') &&
+      !maskedTrace.includes('8') &&
+      !maskedGradSol.includes('2') &&
+      !maskedGradSol.includes('7') &&
+      !maskedGradCoordsOnly.includes('(0') &&
+      !maskedGradCoordsOnly.includes('(2') &&
+      maskedIntSol === null &&
+      maskedIntCoords === 'y-int' &&
+      maskedQuadSol === 'Hidden';
+
+    const checklistOk =
+      TEACHING_CHECKLIST_ITEMS.length === 12 &&
+      TEACHING_CHECKLIST_ITEMS[0].stepNumber === 1 &&
+      TEACHING_CHECKLIST_ITEMS[11].stepNumber === 12;
+
+    const formulasOk =
+      FORMULA_REFERENCE_TOPICS.length === 6 &&
+      FORMULA_REFERENCE_TOPICS.every((topic) => topic.items.length >= 2);
+
+    cases.push({
+      id: 'day12-answer-masking-checklist-formulas',
+      name: 'Day 12 answer masking prevents label/legend/HUD leaks, and checklist (12) & formulas (6) are complete',
+      passed: noLeaks && checklistOk && formulasOk,
+      expected: 'Zero leaked coords/expressions when masked; 12 checklist steps; 6 formula topics',
+      actual: `noLeaks=${noLeaks}, checklist=${TEACHING_CHECKLIST_ITEMS.length}, formulas=${FORMULA_REFERENCE_TOPICS.length}`,
+    });
+  }
+
+  // 46. Day 13: Multi-notebook page management & strict undo isolation
+  {
+    const nbA = createNewNotebook('Physics Booklet');
+    const nbB = createNewNotebook('Calculus Booklet');
+
+    let histA = {
+      notebook: nbA,
+      undoStack: [],
+      redoStack: [],
+    } as ReturnType<typeof applyCommand>;
+
+    const extraGraph = createBlankGraphPage(3);
+    histA = applyCommand(histA, createAddPageCommand(extraGraph));
+    const addedCountOk = histA.notebook.pages.length === 3 && histA.notebook.pages[2].pageNumber === 3;
+
+    histA = applyCommand(histA, createDuplicatePageCommand(histA.notebook.pages[0]));
+    const dupCountOk =
+      histA.notebook.pages.length === 4 &&
+      histA.notebook.pages.every((p, idx) => p.pageNumber === idx + 1);
+
+    const origOrder = histA.notebook.pages.map((p) => p.id);
+    const reversedOrder = [...origOrder].reverse();
+    histA = applyCommand(histA, createReorderPagesCommand(origOrder, reversedOrder));
+    const reorderedOk =
+      histA.notebook.pages[0].id === reversedOrder[0] && histA.notebook.pages[0].pageNumber === 1;
+
+    histA = applyCommand(histA, createDeletePageCommand(histA.notebook.pages[0], 0));
+    const deletedOk = histA.notebook.pages.length === 3;
+
+    // Cross-notebook command stamped with nbB.id must be rejected when applied to nbA
+    const foreignCmd = {
+      ...createAddPageCommand(createBlankGraphPage(9)),
+      notebookId: nbB.id,
+    };
+    const afterForeign = applyCommand(histA, foreignCmd);
+    const foreignRejected =
+      afterForeign.notebook.pages.length === histA.notebook.pages.length &&
+      afterForeign.notebook.id === nbA.id;
+
+    // Undo stack stamped with nbB.id must not mutate nbA
+    const taintedUndoHist = {
+      ...histA,
+      undoStack: [foreignCmd],
+    };
+    const afterTaintedUndo = undoLastCommand(taintedUndoHist);
+    const taintedUndoBlocked =
+      afterTaintedUndo.notebook.pages.length === histA.notebook.pages.length &&
+      afterTaintedUndo.undoStack.length === 0;
+
+    // Valid undo on nbA restores deleted page cleanly
+    const afterValidUndo = undoLastCommand(histA);
+    const validUndoOk = afterValidUndo.notebook.pages.length === 4;
+
+    cases.push({
+      id: 'day13-notebook-isolation-and-pages',
+      name: 'Day 13 multi-notebook add/duplicate/reorder/delete & cross-notebook undo isolation',
+      passed:
+        addedCountOk &&
+        dupCountOk &&
+        reorderedOk &&
+        deletedOk &&
+        foreignRejected &&
+        taintedUndoBlocked &&
+        validUndoOk,
+      expected: 'Add/dup/reorder/delete renumber 1..N; foreign notebook commands/undo blocked; valid undo restores',
+      actual: `pages=${addedCountOk && dupCountOk && reorderedOk && deletedOk}, isolated=${foreignRejected && taintedUndoBlocked}, undo=${validUndoOk}`,
+    });
+  }
+
+  // 47. Day 13: Complete project backup export & validated restore round-trip
+  {
+    const nb1 = createNewNotebook('Algebra Unit 1');
+    const nb2 = createNewNotebook('Trig Unit 2');
+    const gp1 = nb1.pages[0];
+    if (gp1.kind === 'graph') {
+      gp1.objects.push({
+        id: 'backup-eq-1',
+        kind: 'equation',
+        zIndex: 1,
+        createdAt: '2026-12-13T00:00:00.000Z',
+        expression: 'y = 2x + 1',
+        label: 'L1',
+        color: '#1F5FBF',
+        lineStyle: 'solid',
+        visible: true,
+        angleUnit: 'deg',
+        showLegend: true,
+      });
+    }
+
+    const prefs = {
+      ...createDefaultWorkspacePreferences(),
+      activeNotebookId: nb2.id,
+    };
+    const fakePdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 42, 99, 7]);
+    const refRecord = {
+      schemaVersion: 1,
+      id: 'ref-backup-test',
+      sourceKind: 'pdf' as const,
+      fileName: 'mock-worksheet.pdf',
+      mimeType: 'application/pdf',
+      fileSizeBytes: fakePdfBytes.byteLength,
+      pageCount: 2,
+      currentPage: 2,
+      zoom: 1,
+      fitMode: 'fit-page' as const,
+      userRotation: 90 as const,
+      annotations: [
+        {
+          id: 'ann-1',
+          kind: 'pen' as const,
+          pageNumber: 2,
+          zIndex: 1,
+          createdAt: '2026-12-13T00:00:00.000Z',
+          updatedAt: '2026-12-13T00:00:00.000Z',
+          points: [
+            { x: 10, y: 20 },
+            { x: 50, y: 60 },
+          ],
+          color: '#1F5FBF',
+          widthPt: 2,
+          opacity: 0.95,
+        },
+      ],
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    };
+
+    const jsonText = serializeProjectBackup({
+      notebooks: [nb1, nb2],
+      activeNotebookId: nb2.id,
+      preferences: prefs,
+      referenceDoc: refRecord,
+      referenceBytes: fakePdfBytes,
+    });
+
+    const parsed = parseAndValidateProjectBackup(jsonText);
+    const badParsed = parseAndValidateProjectBackup('{"format":"wrong-format"}');
+
+    const roundTripOk =
+      parsed.ok &&
+      parsed.value.notebooks.length === 2 &&
+      parsed.value.activeNotebookId === nb2.id &&
+      parsed.value.notebooks[0].title === 'Algebra Unit 1' &&
+      parsed.value.notebooks[0].pages[0].objects.length === 1 &&
+      parsed.value.reference !== null &&
+      parsed.value.reference.record.fileName === 'mock-worksheet.pdf' &&
+      parsed.value.reference.record.annotations.length === 1 &&
+      parsed.value.reference.bytes.byteLength === fakePdfBytes.byteLength &&
+      parsed.value.reference.bytes.every((b, i) => b === fakePdfBytes[i]) &&
+      !badParsed.ok;
+
+    cases.push({
+      id: 'day13-project-backup-roundtrip',
+      name: 'Day 13 complete project backup serialises notebooks, preferences & PDF bytes and restores cleanly',
+      passed: roundTripOk,
+      expected: '2 notebooks, activeNotebookId, equation object & PDF bytes match 100%; invalid backup rejected',
+      actual: parsed.ok
+        ? `notebooks=${parsed.value.notebooks.length}, activeMatch=${parsed.value.activeNotebookId === nb2.id}, pdfBytes=${parsed.value.reference?.bytes.byteLength ?? 0}, badRejected=${!badParsed.ok}`
+        : `parse error: ${parsed.error}`,
+    });
+  }
+
+  // 48. Day 13: True-size mm->pt geometry, SVG export & Blank Graph Paper Generator
+  {
+    const expected20MmPt = 20 * (72 / 25.4);
+    const pt20Ok = approxEqual(mmToPdfPoints(20), expected20MmPt, 1e-10) &&
+      approxEqual(PDF_POINTS_PER_MM, 72 / 25.4, 1e-12);
+    const cornerFlip = paperMmPointToPdfPoint(20, 10, 297);
+    const flipOk =
+      approxEqual(cornerFlip.x, mmToPdfPoints(20), 1e-9) &&
+      approxEqual(cornerFlip.y, mmToPdfPoints(287), 1e-9);
+
+    const a4Opts = createDefaultBlankPaperOptions();
+    const a4Page = buildGeneratedBookletPage(a4Opts, 1);
+
+    const a3LandOpts = {
+      ...createDefaultBlankPaperOptions(),
+      paperPreset: 'A3' as const,
+      orientation: 'landscape' as const,
+      rulingPreset: 'fine-1mm' as const,
+      sheetTitle: 'Test Sheet',
+    };
+    const a3Dims = resolveBlankPaperDimensionsMm(a3LandOpts);
+    const a3Page = buildGeneratedBookletPage(a3LandOpts, 2);
+
+    if (a4Page.kind === 'graph') {
+      a4Page.objects.push({
+        id: 'svg-eq-1',
+        kind: 'equation',
+        zIndex: 1,
+        createdAt: '2026-12-13T00:00:00.000Z',
+        expression: 'y = x^2 - 2',
+        label: 'C1',
+        color: '#1F5FBF',
+        lineStyle: 'solid',
+        visible: true,
+        angleUnit: 'deg',
+        showLegend: true,
+      });
+    }
+
+    const svgStr = exportPageToSvgString(a4Page, {
+      includeBackground: true,
+      includeScaleHeader: true,
+    });
+    const svgOk =
+      svgStr.startsWith('<?xml') &&
+      svgStr.includes('width="210mm"') &&
+      svgStr.includes('height="297mm"') &&
+      svgStr.includes('viewBox="0 0 210 297"') &&
+      svgStr.includes('<path');
+
+    const blankPaperOk =
+      a4Page.kind === 'graph' &&
+      a4Page.config.pageWidthMm === A4_WIDTH_MM &&
+      a4Page.config.pageHeightMm === A4_HEIGHT_MM &&
+      a4Page.config.majorStepMm === 20 &&
+      a3Dims.widthMm === 420 &&
+      a3Dims.heightMm === 297 &&
+      a3Page.kind === 'graph' &&
+      a3Page.config.minorStepMm === 1 &&
+      a3Page.config.majorStepMm === 10 &&
+      (a3Page.config.scaleHeaderText ?? '').includes('Test Sheet');
+
+    cases.push({
+      id: 'day13-truesize-svg-and-blankpaper',
+      name: 'Day 13 20mm->pt conversion, standalone vector SVG (mm viewBox) & Blank Graph Paper presets',
+      passed: pt20Ok && flipOk && svgOk && blankPaperOk,
+      expected: '20mm = 56.6929pt; A4 210x297mm SVG; A3 landscape 420x297mm 1mm/10mm rulings',
+      actual: `pt20=${pt20Ok && flipOk} (${mmToPdfPoints(20).toFixed(4)}pt), svg=${svgOk}, blankPaper=${blankPaperOk}`,
+    });
+  }
+
   const passedCount = cases.filter((c) => c.passed).length;
   return {
     ranAt: new Date().toISOString(),
@@ -2255,5 +2754,64 @@ export async function runPdfExportSelfTest(): Promise<SelfTestCaseResult> {
     passed: ok,
     expected: 'Original untouched; 2 pages; p2 rot 90 -> 180 with +90°; exported bytes grew',
     actual: `untouched=${originalUntouched}, p2RotA=${pagesA[1].getRotation().angle}, p2RotB=${pagesB[1].getRotation().angle}, bytes=${sourceBytes.byteLength}->${exportedUnchangedRot.byteLength}`,
+  };
+}
+
+export async function runBookletPdfExportSelfTest(): Promise<SelfTestCaseResult> {
+  const a4Page = buildGeneratedBookletPage(createDefaultBlankPaperOptions(), 1);
+  if (a4Page.kind === 'graph') {
+    a4Page.objects.push({
+      id: 'pdf-eq-1',
+      kind: 'equation',
+      zIndex: 1,
+      createdAt: '2026-12-13T00:00:00.000Z',
+      expression: 'y = 2x + 1',
+      label: 'Line',
+      color: '#1F5FBF',
+      lineStyle: 'solid',
+      visible: true,
+      angleUnit: 'deg',
+      showLegend: true,
+    });
+  }
+  const a3Page = buildGeneratedBookletPage(
+    {
+      ...createDefaultBlankPaperOptions(),
+      paperPreset: 'A3',
+      orientation: 'landscape',
+      sheetTitle: 'A3 Graph',
+    },
+    2,
+  );
+
+  const bytes = await exportPagesToPdfBytes([a4Page, a3Page], {
+    includeBackground: true,
+    includeScaleHeader: true,
+  });
+  const doc = await PDFDocument.load(bytes);
+  const pages = doc.getPages();
+
+  const p0 = pages[0]?.getSize() ?? { width: 0, height: 0 };
+  const p1 = pages[1]?.getSize() ?? { width: 0, height: 0 };
+
+  const expectedA4W = mmToPdfPoints(210);
+  const expectedA4H = mmToPdfPoints(297);
+  const expectedA3W = mmToPdfPoints(420);
+  const expectedA3H = mmToPdfPoints(297);
+
+  const passed =
+    pages.length === 2 &&
+    approxEqual(p0.width, expectedA4W, 0.05) &&
+    approxEqual(p0.height, expectedA4H, 0.05) &&
+    approxEqual(p1.width, expectedA3W, 0.05) &&
+    approxEqual(p1.height, expectedA3H, 0.05) &&
+    bytes.byteLength > 1000;
+
+  return {
+    id: 'day13-truesize-a4-a3-pdf',
+    name: 'True-size booklet PDF builds exact A4 portrait & A3 landscape pages at 72/25.4 pt per mm',
+    passed,
+    expected: `Page1=${expectedA4W.toFixed(2)}x${expectedA4H.toFixed(2)}pt; Page2=${expectedA3W.toFixed(2)}x${expectedA3H.toFixed(2)}pt`,
+    actual: `Page1=${p0.width.toFixed(2)}x${p0.height.toFixed(2)}pt; Page2=${p1.width.toFixed(2)}x${p1.height.toFixed(2)}pt (${bytes.byteLength}B)`,
   };
 }

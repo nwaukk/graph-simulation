@@ -8,6 +8,7 @@ import {
   INK_PEN_SWATCHES,
   INK_PEN_WIDTHS_MM,
 } from '../../core/ink';
+import { resolveActiveGraphPage, resolveActiveRuledPage } from '../../core/notebooks';
 import { resolveThemePalette } from '../../core/themes';
 import type { EraserMode, PenNibStyle } from '../../core/types';
 import { useAppStore } from '../../state/useAppStore';
@@ -25,6 +26,8 @@ export function InkControlsPopover({ open, onClose }: InkControlsPopoverProps) {
   const activeTool = useAppStore((s) => s.activeTool);
   const activePageKind = useAppStore((s) => s.activePageKind);
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
+  const activeRuledPageId = useAppStore((s) => s.activeRuledPageId);
   const inkSettings = useAppStore((s) => s.inkSettings);
   const setActiveTool = useAppStore((s) => s.setActiveTool);
   const updateInkSettings = useAppStore((s) => s.updateInkSettings);
@@ -55,8 +58,8 @@ export function InkControlsPopover({ open, onClose }: InkControlsPopoverProps) {
 
   const activePage =
     activePageKind === 'writing'
-      ? notebook.pages.find((p) => p.kind === 'ruled')
-      : notebook.pages.find((p) => p.kind === 'graph');
+      ? resolveActiveRuledPage(notebook, activeRuledPageId)
+      : resolveActiveGraphPage(notebook, activeGraphPageId);
 
   const strokeCount = activePage
     ? activePage.objects.filter((o) => o.kind === 'stroke').length

@@ -878,12 +878,24 @@ export function PageWorkspaceOverlay({
     activeTool !== 'pen' &&
     activeTool !== 'highlighter' &&
     activeTool !== 'point' &&
+    activeTool !== 'pointer' &&
+    activeTool !== 'trace' &&
+    activeTool !== 'gradient' &&
+    activeTool !== 'tangent' &&
     (activeTool !== 'eraser' || isCustomEraserMode) &&
     !(activeTool === 'interact' && selectionMode === 'click');
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     setActivePageKind(panelId);
-    if (spacePanActive || activeTool === 'hand' || e.button !== 0 || e.altKey) return;
+    if (
+      spacePanActive ||
+      activeTool === 'hand' ||
+      activeTool === 'pointer' ||
+      e.button !== 0 ||
+      e.altKey
+    ) {
+      return;
+    }
     const rawMm = getRawPaperMm(e.clientX, e.clientY);
     if (!rawMm) return;
 

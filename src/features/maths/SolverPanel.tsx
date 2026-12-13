@@ -20,6 +20,7 @@ import {
   type EquationAnalysisResult,
 } from '../../core/analysis';
 import { equationToLatex, normaliseEquationInput } from '../../core/equations';
+import { resolveActiveGraphPage } from '../../core/notebooks';
 import { computeVisibleGraphRange } from '../../core/scalesAndAxes';
 import {
   compareTwoEquations,
@@ -195,6 +196,7 @@ function StepperWorking({ steps, revealedCount, onChangeCount, palette }: Steppe
 
 export function SolverPanel() {
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
   const appearance = useAppStore((s) => s.appearance);
   const showIntersectionsOnGraph = useAppStore((s) => s.showIntersectionsOnGraph);
   const setShowIntersectionsOnGraph = useAppStore((s) => s.setShowIntersectionsOnGraph);
@@ -202,12 +204,14 @@ export function SolverPanel() {
   const clearSolverOverlay = useAppStore((s) => s.clearSolverOverlay);
   const plotExpressionsFromSolver = useAppStore((s) => s.plotExpressionsFromSolver);
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const hideCoordinates = useAppStore((s) => s.teaching.hideCoordinates);
+  const hideSolutions = useAppStore((s) => s.teaching.hideSolutions);
 
   const palette = resolveThemePalette(appearance);
 
   const graphPage = useMemo(
-    () => notebook.pages.find((p): p is GraphPage => p.kind === 'graph') ?? null,
-    [notebook.pages],
+    () => resolveActiveGraphPage(notebook, activeGraphPageId) ?? null,
+    [activeGraphPageId, notebook],
   );
   const plottedEquations = useMemo<EquationObject[]>(
     () =>
@@ -348,7 +352,7 @@ export function SolverPanel() {
         points: xFromYResult.points.map((pt) => ({
           x: pt.x,
           y: pt.y,
-          label: formatPointText(pt),
+          label: hideCoordinates || hideSolutions ? undefined : formatPointText(pt),
         })),
       });
     } else if (!highlightXFromYOnGraph || activeTab !== 'values') {
@@ -357,6 +361,8 @@ export function SolverPanel() {
   }, [
     activeTab,
     clearSolverOverlay,
+    hideCoordinates,
+    hideSolutions,
     highlightXFromYOnGraph,
     parsedYNum,
     setSolverOverlay,
@@ -739,31 +745,45 @@ export function SolverPanel() {
                       className="rounded border px-3 py-2"
                       style={{
                         backgroundColor:
-                          simPairResult.kind === 'parallel' || simPairResult.kind === 'none'
-                            ? '#FEF2F2'
-                            : simPairResult.kind === 'coincident'
-                              ? '#EFF6FF'
-                              : `${palette.accent}12`,
+                          hideSolutions
+                            ? palette.surfaceAltBg
+                            : simPairResult.kind === 'parallel' || simPairResult.kind === 'none'
+                              ? '#FEF2F2'
+                              : simPairResult.kind === 'coincident'
+                                ? '#EFF6FF'
+                                : `${palette.accent}12`,
                         borderColor:
-                          simPairResult.kind === 'parallel' || simPairResult.kind === 'none'
-                            ? '#FCA5A5'
-                            : palette.accent,
+                          hideSolutions
+                            ? palette.borderColor
+                            : simPairResult.kind === 'parallel' || simPairResult.kind === 'none'
+                              ? '#FCA5A5'
+                              : palette.accent,
                       }}
                     >
                       <div className="text-[11px] font-bold uppercase tracking-wide" style={{ color: palette.textMuted }}>
                         Solution
                       </div>
-                      <div className="mt-0.5 text-sm font-bold tabular-nums">
-                        {simPairResult.summary}
-                      </div>
-                      {simPairResult.intersections.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-3 text-xs font-bold tabular-nums" style={{ color: palette.accent }}>
-                          {simPairResult.intersections.map((pt, i) => (
-                            <span key={i}>
-                              x = {formatExactOrApprox(pt.x).text}, y = {formatExactOrApprox(pt.y).text}
-                            </span>
-                          ))}
+                      {hideSolutions ? (
+                        <div className="mt-0.5 text-sm italic" style={{ color: palette.textMuted }}>
+                          Solution hidden while Solutions are hidden
                         </div>
+                      ) : (
+                        <>
+                          <div className="mt-0.5 text-sm font-bold tabular-nums">
+                            {hideCoordinates && simPairResult.intersections.length > 0
+                              ? 'Intersection exists (coordinates hidden)'
+                              : simPairResult.summary}
+                          </div>
+                          {simPairResult.intersections.length > 0 && !hideCoordinates && (
+                            <div className="mt-1 flex flex-wrap gap-3 text-xs font-bold tabular-nums" style={{ color: palette.accent }}>
+                              {simPairResult.intersections.map((pt, i) => (
+                                <span key={i}>
+                                  x = {formatExactOrApprox(pt.x).text}, y = {formatExactOrApprox(pt.y).text}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
 
@@ -808,12 +828,18 @@ export function SolverPanel() {
                         })}
                       </div>
 
-                      <StepperWorking
-                        steps={simPairResult.methods[simMethod]}
-                        revealedCount={revealedStepCount}
-                        onChangeCount={setRevealedStepCount}
-                        palette={palette}
-                      />
+                      {hideSolutions ? (
+                        <p className="rounded border p-2.5 text-xs italic" style={{ backgroundColor: palette.surfaceAltBg, borderColor: palette.borderColor, color: palette.textMuted }}>
+                          Step-by-step working hidden while Solutions are hidden.
+                        </p>
+                      ) : (
+                        <StepperWorking
+                          steps={simPairResult.methods[simMethod]}
+                          revealedCount={revealedStepCount}
+                          onChangeCount={setRevealedStepCount}
+                          palette={palette}
+                        />
+                      )}
                     </div>
                   </>
                 )}
@@ -831,6 +857,10 @@ export function SolverPanel() {
               >
                 {!simThreeResult.valid ? (
                   <p className="text-xs font-bold text-[#B91C1C]">{simThreeResult.error}</p>
+                ) : hideSolutions ? (
+                  <p className="text-xs italic" style={{ color: palette.textMuted }}>
+                    Three-equation solutions and pairwise steps hidden while Solutions are hidden.
+                  </p>
                 ) : (
                   <>
                     <div
@@ -848,7 +878,7 @@ export function SolverPanel() {
                         Three-Equation Result
                       </div>
                       <div className="mt-0.5 text-sm font-bold tabular-nums text-[#111827]">
-                        {simThreeResult.summary}
+                        {hideCoordinates ? 'Result calculated (coordinates hidden)' : simThreeResult.summary}
                       </div>
                     </div>
 
@@ -877,7 +907,7 @@ export function SolverPanel() {
                               <div>
                                 <div className="text-xs font-bold">{pair.pairLabel}</div>
                                 <div className="text-xs tabular-nums" style={{ color: palette.textMuted }}>
-                                  {pair.summary}
+                                  {hideCoordinates ? 'Coordinates hidden' : pair.summary}
                                 </div>
                               </div>
                               <button
@@ -1063,15 +1093,17 @@ export function SolverPanel() {
                   }}
                 />
                 <div className="text-sm font-bold tabular-nums" style={{ color: palette.accent }}>
-                  {parsedXNum === null
-                    ? 'Enter a valid number for x'
-                    : yFromXResult?.ok
-                      ? `y = ${yFromXResult.formattedY}`
-                      : yFromXResult?.error}
+                  {hideSolutions || hideCoordinates
+                    ? 'Hidden'
+                    : parsedXNum === null
+                      ? 'Enter a valid number for x'
+                      : yFromXResult?.ok
+                        ? `y = ${yFromXResult.formattedY}`
+                        : yFromXResult?.error}
                 </div>
               </div>
 
-              {showYWorking && yFromXResult && yFromXResult.working.length > 0 && (
+              {showYWorking && !hideSolutions && yFromXResult && yFromXResult.working.length > 0 && (
                 <ol className="space-y-1 border-t pt-2 text-xs" style={{ borderColor: palette.borderColor }}>
                   {yFromXResult.working.map((line, i) => (
                     <li key={i} className="tabular-nums">
@@ -1148,15 +1180,17 @@ export function SolverPanel() {
                   }}
                 />
                 <div className="text-sm font-bold tabular-nums" style={{ color: palette.accent }}>
-                  {parsedYNum === null
-                    ? 'Enter a valid number for y'
-                    : xFromYResult?.ok
-                      ? xFromYResult.summary
-                      : xFromYResult?.error}
+                  {hideSolutions || hideCoordinates
+                    ? 'Hidden'
+                    : parsedYNum === null
+                      ? 'Enter a valid number for y'
+                      : xFromYResult?.ok
+                        ? xFromYResult.summary
+                        : xFromYResult?.error}
                 </div>
               </div>
 
-              {xFromYResult && xFromYResult.ok && xFromYResult.points.length > 0 && (
+              {!hideSolutions && !hideCoordinates && xFromYResult && xFromYResult.ok && xFromYResult.points.length > 0 && (
                 <div className="flex flex-wrap gap-2 text-xs tabular-nums" style={{ color: palette.textMuted }}>
                   {xFromYResult.points.map((pt, i) => (
                     <span
@@ -1174,7 +1208,7 @@ export function SolverPanel() {
                 </div>
               )}
 
-              {showXWorking && xFromYResult && xFromYResult.working.length > 0 && (
+              {showXWorking && !hideSolutions && xFromYResult && xFromYResult.working.length > 0 && (
                 <ol className="space-y-1 border-t pt-2 text-xs" style={{ borderColor: palette.borderColor }}>
                   {xFromYResult.working.map((line, i) => (
                     <li key={i} className="tabular-nums">
@@ -1270,6 +1304,10 @@ export function SolverPanel() {
             >
               {!singleResult.ok ? (
                 <p className="text-xs font-bold text-[#B91C1C]">{singleResult.error}</p>
+              ) : hideSolutions ? (
+                <p className="text-xs italic" style={{ color: palette.textMuted }}>
+                  Solution and working hidden while Solutions are hidden.
+                </p>
               ) : (
                 <>
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1514,6 +1552,10 @@ export function SolverPanel() {
               >
                 {!intervalResult.ok ? (
                   <p className="text-xs font-bold text-[#B91C1C]">{intervalResult.error}</p>
+                ) : hideSolutions ? (
+                  <p className="text-xs italic" style={{ color: palette.textMuted }}>
+                    Numerical solutions and working hidden while Solutions are hidden.
+                  </p>
                 ) : (
                   <>
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1650,31 +1692,39 @@ export function SolverPanel() {
             <div
               className="rounded border p-3"
               style={{
-                backgroundColor: `${palette.accent}10`,
-                borderColor: palette.accent,
+                backgroundColor: hideSolutions ? palette.surfaceAltBg : `${palette.accent}10`,
+                borderColor: hideSolutions ? palette.borderColor : palette.accent,
               }}
             >
               <div className="text-[11px] font-bold uppercase tracking-wide" style={{ color: palette.textMuted }}>
                 Intersections
               </div>
-              <div className="mt-0.5 text-sm font-bold tabular-nums">
-                {comparisonResult.simultaneous.summary}
-              </div>
-              {comparisonResult.gradientsAtIntersections.length > 0 && (
-                <ul className="mt-2 space-y-1 text-xs tabular-nums">
-                  {comparisonResult.gradientsAtIntersections.map((g, i) => (
-                    <li key={i}>
-                      At {formatPointText(g.point)}: Eq 1 gradient{' '}
-                      <span className="font-bold">
-                        {g.m1 !== null ? formatExactOrApprox(g.m1).text : 'undefined'}
-                      </span>
-                      {' · '}Eq 2 gradient{' '}
-                      <span className="font-bold">
-                        {g.m2 !== null ? formatExactOrApprox(g.m2).text : 'undefined'}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+              {hideSolutions ? (
+                <div className="mt-0.5 text-sm italic" style={{ color: palette.textMuted }}>
+                  Hidden while Solutions are hidden
+                </div>
+              ) : (
+                <>
+                  <div className="mt-0.5 text-sm font-bold tabular-nums">
+                    {hideCoordinates ? 'Coordinates hidden' : comparisonResult.simultaneous.summary}
+                  </div>
+                  {comparisonResult.gradientsAtIntersections.length > 0 && !hideCoordinates && (
+                    <ul className="mt-2 space-y-1 text-xs tabular-nums">
+                      {comparisonResult.gradientsAtIntersections.map((g, i) => (
+                        <li key={i}>
+                          At {formatPointText(g.point)}: Eq 1 gradient{' '}
+                          <span className="font-bold">
+                            {g.m1 !== null ? formatExactOrApprox(g.m1).text : 'undefined'}
+                          </span>
+                          {' · '}Eq 2 gradient{' '}
+                          <span className="font-bold">
+                            {g.m2 !== null ? formatExactOrApprox(g.m2).text : 'undefined'}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
               )}
             </div>
 
@@ -1700,10 +1750,14 @@ export function SolverPanel() {
                       Roots (x-intercepts)
                     </td>
                     <td className="border-b px-2.5 py-2" style={{ borderColor: palette.borderColor }}>
-                      {formatAnalysisRoots(comparisonResult.analysis1, cmpEq1, angleUnit, visibleRange)}
+                      {hideSolutions
+                        ? 'Hidden'
+                        : formatAnalysisRoots(comparisonResult.analysis1, cmpEq1, angleUnit, visibleRange)}
                     </td>
                     <td className="border-b px-2.5 py-2" style={{ borderColor: palette.borderColor }}>
-                      {formatAnalysisRoots(comparisonResult.analysis2, cmpEq2, angleUnit, visibleRange)}
+                      {hideSolutions
+                        ? 'Hidden'
+                        : formatAnalysisRoots(comparisonResult.analysis2, cmpEq2, angleUnit, visibleRange)}
                     </td>
                   </tr>
                   <tr>
@@ -1711,10 +1765,14 @@ export function SolverPanel() {
                       y-intercept
                     </td>
                     <td className="border-b px-2.5 py-2" style={{ borderColor: palette.borderColor }}>
-                      {formatAnalysisYIntercept(comparisonResult.analysis1)}
+                      {hideSolutions || hideCoordinates
+                        ? 'Hidden'
+                        : formatAnalysisYIntercept(comparisonResult.analysis1)}
                     </td>
                     <td className="border-b px-2.5 py-2" style={{ borderColor: palette.borderColor }}>
-                      {formatAnalysisYIntercept(comparisonResult.analysis2)}
+                      {hideSolutions || hideCoordinates
+                        ? 'Hidden'
+                        : formatAnalysisYIntercept(comparisonResult.analysis2)}
                     </td>
                   </tr>
                   <tr>
@@ -1722,16 +1780,24 @@ export function SolverPanel() {
                       Turning points
                     </td>
                     <td className="border-b px-2.5 py-2" style={{ borderColor: palette.borderColor }}>
-                      {formatAnalysisTurningPoints(comparisonResult.analysis1)}
+                      {hideSolutions || hideCoordinates
+                        ? 'Hidden'
+                        : formatAnalysisTurningPoints(comparisonResult.analysis1)}
                     </td>
                     <td className="border-b px-2.5 py-2" style={{ borderColor: palette.borderColor }}>
-                      {formatAnalysisTurningPoints(comparisonResult.analysis2)}
+                      {hideSolutions || hideCoordinates
+                        ? 'Hidden'
+                        : formatAnalysisTurningPoints(comparisonResult.analysis2)}
                     </td>
                   </tr>
                   <tr>
                     <td className="px-2.5 py-2 font-bold">Gradient</td>
-                    <td className="px-2.5 py-2">{comparisonResult.gradientsSummary1}</td>
-                    <td className="px-2.5 py-2">{comparisonResult.gradientsSummary2}</td>
+                    <td className="px-2.5 py-2">
+                      {hideSolutions ? 'Hidden' : comparisonResult.gradientsSummary1}
+                    </td>
+                    <td className="px-2.5 py-2">
+                      {hideSolutions ? 'Hidden' : comparisonResult.gradientsSummary2}
+                    </td>
                   </tr>
                 </tbody>
               </table>

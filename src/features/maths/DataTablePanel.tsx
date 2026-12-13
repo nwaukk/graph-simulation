@@ -52,6 +52,8 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
   const selectedTableRowId = useAppStore((s) => s.selectedTableRowId);
   const selectedPointId = useAppStore((s) => s.selectedPointId);
   const openScaleLabWithRange = useAppStore((s) => s.openScaleLabWithRange);
+  const hideCoordinates = useAppStore((s) => s.teaching.hideCoordinates);
+  const hideSolutions = useAppStore((s) => s.teaching.hideSolutions);
 
   const equations = useMemo(
     () =>
@@ -334,9 +336,15 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
             {equations.length === 0 ? (
               <option value="">No equations yet — add one in Equations tab</option>
             ) : (
-              equations.map((eq) => (
+              equations.map((eq, idx) => (
                 <option key={eq.id} value={eq.id}>
-                  {eq.label ? `${eq.label}: ${eq.expression}` : eq.expression}
+                  {hideSolutions
+                    ? eq.label
+                      ? `${eq.label} (hidden)`
+                      : `Function ${idx + 1} (hidden)`
+                    : eq.label
+                      ? `${eq.label}: ${eq.expression}`
+                      : eq.expression}
                 </option>
               ))
             )}
@@ -423,7 +431,7 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
       </form>
 
       {/* Out-of-bounds Scale Laboratory offer */}
-      {outOfBounds.outOfBoundsCount > 0 && outOfBounds.suggestedRange && (
+      {outOfBounds.outOfBoundsCount > 0 && outOfBounds.suggestedRange && !hideCoordinates && (
         <div
           role="status"
           className="flex flex-col gap-2 rounded border border-[#D9534F]/60 bg-[#D9534F]/10 p-2.5 text-xs"
@@ -841,36 +849,62 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
                     }}
                   >
                     <td className="p-1">
-                      <input
-                        type="text"
-                        value={row.x}
-                        aria-label={`Row X value`}
-                        onPaste={handleSpreadsheetCellPaste}
-                        onFocus={() => selectTableRow(graphPage.id, row.id)}
-                        onChange={(e) => handleCellChange(row.id, 'x', e.target.value)}
-                        className="w-16 rounded border px-1.5 py-1 text-xs font-bold tabular-nums"
-                        style={{
-                          backgroundColor: palette.surfaceBg,
-                          borderColor: isSelected ? palette.accent : palette.borderColor,
-                          color: palette.textPrimary,
-                        }}
-                      />
+                      {hideCoordinates ? (
+                        <span
+                          className="inline-block w-16 rounded border px-1.5 py-1 text-xs italic"
+                          style={{
+                            backgroundColor: palette.surfaceAltBg,
+                            borderColor: palette.borderColor,
+                            color: palette.textMuted,
+                          }}
+                        >
+                          Hidden
+                        </span>
+                      ) : (
+                        <input
+                          type="text"
+                          value={row.x}
+                          aria-label={`Row X value`}
+                          onPaste={handleSpreadsheetCellPaste}
+                          onFocus={() => selectTableRow(graphPage.id, row.id)}
+                          onChange={(e) => handleCellChange(row.id, 'x', e.target.value)}
+                          className="w-16 rounded border px-1.5 py-1 text-xs font-bold tabular-nums"
+                          style={{
+                            backgroundColor: palette.surfaceBg,
+                            borderColor: isSelected ? palette.accent : palette.borderColor,
+                            color: palette.textPrimary,
+                          }}
+                        />
+                      )}
                     </td>
                     <td className="p-1">
-                      <input
-                        type="text"
-                        value={row.y}
-                        aria-label={`Row Y value`}
-                        onPaste={handleSpreadsheetCellPaste}
-                        onFocus={() => selectTableRow(graphPage.id, row.id)}
-                        onChange={(e) => handleCellChange(row.id, 'y', e.target.value)}
-                        className="w-20 rounded border px-1.5 py-1 text-xs font-bold tabular-nums"
-                        style={{
-                          backgroundColor: palette.surfaceBg,
-                          borderColor: isSelected ? palette.accent : palette.borderColor,
-                          color: isUndefined ? '#B42318' : palette.textPrimary,
-                        }}
-                      />
+                      {hideCoordinates || hideSolutions ? (
+                        <span
+                          className="inline-block w-20 rounded border px-1.5 py-1 text-xs italic"
+                          style={{
+                            backgroundColor: palette.surfaceAltBg,
+                            borderColor: palette.borderColor,
+                            color: palette.textMuted,
+                          }}
+                        >
+                          Hidden
+                        </span>
+                      ) : (
+                        <input
+                          type="text"
+                          value={row.y}
+                          aria-label={`Row Y value`}
+                          onPaste={handleSpreadsheetCellPaste}
+                          onFocus={() => selectTableRow(graphPage.id, row.id)}
+                          onChange={(e) => handleCellChange(row.id, 'y', e.target.value)}
+                          className="w-20 rounded border px-1.5 py-1 text-xs font-bold tabular-nums"
+                          style={{
+                            backgroundColor: palette.surfaceBg,
+                            borderColor: isSelected ? palette.accent : palette.borderColor,
+                            color: isUndefined ? '#B42318' : palette.textPrimary,
+                          }}
+                        />
+                      )}
                     </td>
                     <td className="p-1">
                       <input

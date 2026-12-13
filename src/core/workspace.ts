@@ -24,7 +24,8 @@ export type ActiveTool =
   | 'maths-tool'
   | 'trace'
   | 'gradient'
-  | 'tangent';
+  | 'tangent'
+  | 'pointer';
 
 export interface DockRectSize {
   width: number;

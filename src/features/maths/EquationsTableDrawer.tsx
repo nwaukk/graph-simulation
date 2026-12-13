@@ -13,6 +13,7 @@ import {
   Table2,
   X,
 } from 'lucide-react';
+import { resolveActiveGraphPage } from '../../core/notebooks';
 import { resolveThemePalette } from '../../core/themes';
 import { clampFloatingDockPosition } from '../../core/workspace';
 import { useAppStore } from '../../state/useAppStore';
@@ -23,6 +24,7 @@ import { TransformLabPanel } from './TransformLabPanel';
 
 export function EquationsTableDrawer() {
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
   const appearance = useAppStore((s) => s.appearance);
   const dataDrawerOpen = useAppStore((s) => s.dataDrawerOpen);
   const dataDrawerTab = useAppStore((s) => s.dataDrawerTab);
@@ -38,7 +40,7 @@ export function EquationsTableDrawer() {
   const updateDataTable = useAppStore((s) => s.updateDataTable);
 
   const palette = resolveThemePalette(appearance);
-  const graphPage = notebook.pages.find((p) => p.kind === 'graph');
+  const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
 
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{

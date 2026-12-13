@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { cloneGridSettings, createDefaultGridSettings } from '../../core/defaults';
+import { resolveActiveGraphPage } from '../../core/notebooks';
 import { resolveThemePalette } from '../../core/themes';
 import type { GridLineStyle, GridSettings } from '../../core/types';
 import { useAppStore } from '../../state/useAppStore';
@@ -15,6 +16,7 @@ const LEVEL_META: Array<{ key: GridLevelKey; label: string; detail: string }> = 
 
 export function GridSettingsPanel() {
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
   const appearance = useAppStore((s) => s.appearance);
   const activeModal = useAppStore((s) => s.activeModal);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
@@ -22,7 +24,7 @@ export function GridSettingsPanel() {
   const resetGraphGridSettings = useAppStore((s) => s.resetGraphGridSettings);
 
   const palette = resolveThemePalette(appearance);
-  const graphPage = notebook.pages.find((p) => p.kind === 'graph');
+  const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [draft, setDraft] = useState<GridSettings>(() =>

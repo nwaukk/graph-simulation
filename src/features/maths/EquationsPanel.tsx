@@ -197,6 +197,7 @@ export function EquationsPanel({
   const updateEquation = useAppStore((s) => s.updateEquation);
   const deleteEquation = useAppStore((s) => s.deleteEquation);
   const openAnalysisForEquation = useAppStore((s) => s.openAnalysisForEquation);
+  const hideSolutions = useAppStore((s) => s.teaching.hideSolutions);
 
   const equations = useMemo(
     () => graphPage.objects.filter((o): o is EquationObject => o.kind === 'equation'),
@@ -1381,10 +1382,16 @@ export function EquationsPanel({
                               </span>
                             </div>
                             <div className="mt-0.5 overflow-x-auto text-sm">
-                              <KatexFormula
-                                latex={equationToLatex(eq.expression)}
-                                fallbackText={eq.expression}
-                              />
+                              {hideSolutions ? (
+                                <span className="text-xs italic" style={{ color: palette.textMuted }}>
+                                  Equation hidden while Solutions are hidden
+                                </span>
+                              ) : (
+                                <KatexFormula
+                                  latex={equationToLatex(eq.expression)}
+                                  fallbackText={eq.expression}
+                                />
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1416,7 +1423,7 @@ export function EquationsPanel({
                           <button
                             type="button"
                             onClick={() => beginEdit(eq)}
-                            aria-label={`Edit ${eq.expression}`}
+                            aria-label={hideSolutions ? 'Edit equation' : `Edit ${eq.expression}`}
                             title="Edit equation"
                             className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded hover:opacity-80"
                             style={{ color: palette.textPrimary }}
@@ -1427,7 +1434,7 @@ export function EquationsPanel({
                           <button
                             type="button"
                             onClick={() => deleteEquation(graphPage.id, eq.id)}
-                            aria-label={`Delete ${eq.expression}`}
+                            aria-label={hideSolutions ? 'Delete equation' : `Delete ${eq.expression}`}
                             title="Delete equation"
                             className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded text-[#B42318] hover:opacity-80"
                           >

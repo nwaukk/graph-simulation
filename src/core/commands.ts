@@ -19,6 +19,7 @@ import type {
 
 export interface NotebookCommand {
   id: string;
+  notebookId?: string;
   label: string;
   timestamp: string;
   execute(notebook: Notebook): Notebook;
@@ -797,8 +798,14 @@ export function applyCommand(
   command: NotebookCommand,
   maxHistory = 100,
 ): CommandHistoryState {
-  const nextNotebook = command.execute(history.notebook);
-  const nextUndo = [...history.undoStack, command];
+  if (command.notebookId && command.notebookId !== history.notebook.id) {
+    return history;
+  }
+  const stampedCommand: NotebookCommand = command.notebookId
+    ? command
+    : { ...command, notebookId: history.notebook.id };
+  const nextNotebook = stampedCommand.execute(history.notebook);
+  const nextUndo = [...history.undoStack, stampedCommand];
   if (nextUndo.length > maxHistory) {
     nextUndo.shift();
   }
@@ -814,6 +821,13 @@ export function undoLastCommand(history: CommandHistoryState): CommandHistorySta
     return history;
   }
   const command = history.undoStack[history.undoStack.length - 1];
+  if (command.notebookId && command.notebookId !== history.notebook.id) {
+    return {
+      ...history,
+      undoStack: [],
+      redoStack: [],
+    };
+  }
   const nextUndo = history.undoStack.slice(0, -1);
   return {
     notebook: command.undo(history.notebook),
@@ -827,6 +841,13 @@ export function redoNextCommand(history: CommandHistoryState): CommandHistorySta
     return history;
   }
   const command = history.redoStack[history.redoStack.length - 1];
+  if (command.notebookId && command.notebookId !== history.notebook.id) {
+    return {
+      ...history,
+      undoStack: [],
+      redoStack: [],
+    };
+  }
   const nextRedo = history.redoStack.slice(0, -1);
   return {
     notebook: command.execute(history.notebook),

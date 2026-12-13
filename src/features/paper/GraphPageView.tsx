@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, FlaskConical } from 'lucide-react';
+import {
+  AlertTriangle,
+  FlaskConical,
+  Pause,
+  Play,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
+  Square,
+} from 'lucide-react';
 import { KatexFormula } from '../../components/KatexFormula';
 import {
   computeTangentAndNormal,
   computeTwoPointGradient,
-  formatPointText,
 } from '../../core/analysis';
 import { computeGridGeometry, mmToScreen, type GraphPoint } from '../../core/coordinates';
 import { checkPointsOutsidePage } from '../../core/dataTable';
@@ -15,8 +23,18 @@ import {
   formatScaleShort,
   formatVisibleRangePair,
 } from '../../core/scalesAndAxes';
+import {
+  buildConstructionScene,
+  computeDynamicDemoSnapshot,
+  formatGradientHudRespectingPrivacy,
+  formatLegendItemRespectingPrivacy,
+  formatTraceHudRespectingPrivacy,
+  getAnimationStepCount,
+  getAnimationStepList,
+} from '../../core/teaching';
 import { resolveThemePalette } from '../../core/themes';
 import type { EquationObject, GraphPage, PageObject, PlottedPointObject, ShapeObject } from '../../core/types';
+import { usePrefersReducedMotion } from '../../core/useReducedMotion';
 import { useAppStore } from '../../state/useAppStore';
 import { PageInkLayers } from '../ink/PageInkLayers';
 import { VirtualInstrumentsOverlay } from '../instruments/VirtualInstrumentsOverlay';
@@ -60,14 +78,55 @@ export function GraphPageView({ page }: GraphPageViewProps) {
   const showIntersectionsOnGraph = useAppStore((s) => s.showIntersectionsOnGraph);
   const setShowIntersectionsOnGraph = useAppStore((s) => s.setShowIntersectionsOnGraph);
 
+  // Day 12 Teaching Mode selectors & actions
+  const teaching = useAppStore((s) => s.teaching);
+  const reducedMotion = usePrefersReducedMotion();
+  const setAnimationPlaying = useAppStore((s) => s.setAnimationPlaying);
+  const stepAnimationBack = useAppStore((s) => s.stepAnimationBack);
+  const stepAnimationForward = useAppStore((s) => s.stepAnimationForward);
+  const restartTeachingAnimation = useAppStore((s) => s.restartTeachingAnimation);
+  const stopTeachingAnimation = useAppStore((s) => s.stopTeachingAnimation);
+
   const [cursorGraphPt, setCursorGraphPt] = useState<GraphPoint | null>(null);
   const [previewObjects, setPreviewObjects] = useState<PageObject[] | null>(null);
   const [draftShape, setDraftShape] = useState<ShapeObject | null>(null);
   const [highlightObjectId, setHighlightObjectId] = useState<string | null>(null);
 
   const palette = resolveThemePalette(appearance);
+  const presentationMode = teaching.presentationMode;
+  const strongGridlines = teaching.strongGridlines || presentationMode;
+  const hideCoordinates = teaching.hideCoordinates;
+  const hideSolutions = teaching.hideSolutions;
+  const animState = teaching.animation;
 
-  const { config } = page;
+  const isDynamicDemo =
+    animState.active &&
+    (animState.kind === 'axis-movement' ||
+      animState.kind === 'scale-change' ||
+      animState.kind === 'gradient-triangle');
+
+  const dynamicDemoSnapshot = useMemo(() => {
+    if (!isDynamicDemo) return null;
+    return computeDynamicDemoSnapshot(
+      animState.kind as 'axis-movement' | 'scale-change' | 'gradient-triangle',
+      animState.stepIndex,
+      animState.progress,
+      page.config,
+      reducedMotion,
+      { p1: gradientToolState.p1, p2: gradientToolState.p2 },
+    );
+  }, [
+    animState.kind,
+    animState.progress,
+    animState.stepIndex,
+    gradientToolState.p1,
+    gradientToolState.p2,
+    isDynamicDemo,
+    page.config,
+    reducedMotion,
+  ]);
+
+  const config = dynamicDemoSnapshot?.configOverride ?? page.config;
   const pageWidthMm = config.pageWidthMm;
   const pageHeightMm = config.pageHeightMm;
   const cssWidth = Math.max(1, size.width);
@@ -79,13 +138,13 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     () => page.objects.filter((o): o is PlottedPointObject => o.kind === 'point'),
     [page.objects],
   );
-  const legendEquations = useMemo(
-    () =>
-      page.objects.filter(
-        (o): o is EquationObject =>
-          o.kind === 'equation' && o.visible && o.showLegend !== false,
-      ),
+  const pageEquations = useMemo(
+    () => page.objects.filter((o): o is EquationObject => o.kind === 'equation'),
     [page.objects],
+  );
+  const legendEquations = useMemo(
+    () => pageEquations.filter((o) => o.visible && o.showLegend !== false),
+    [pageEquations],
   );
   const showTableJoinInLegend = Boolean(
     page.dataTable &&
@@ -97,6 +156,15 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     () => checkPointsOutsidePage(config, plottedPoints, page.dataTable),
     [config, page.dataTable, plottedPoints],
   );
+
+  const constructionScene = useMemo(() => {
+    if (!animState.active || isDynamicDemo) return null;
+    return buildConstructionScene(
+      animState.kind as 'linear' | 'quadratic' | 'simultaneous',
+      pageEquations,
+      config,
+    );
+  }, [animState.active, animState.kind, config, isDynamicDemo, pageEquations]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -134,7 +202,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     ctx.shadowColor = 'rgba(27, 42, 74, 0.16)';
     ctx.shadowBlur = 14 * dpr;
     ctx.shadowOffsetY = 4 * dpr;
-    ctx.fillStyle = palette.paperBg;
+    ctx.fillStyle = config.paperBg ?? palette.paperBg;
     ctx.fillRect(pLeft, pTop, pW, pH);
     ctx.restore();
 
@@ -182,11 +250,18 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     const middlePerMajor = geom.middlePerMajorSide;
 
     const { minor, middle, major } = config.gridSettings;
+    const minorOpacity = strongGridlines ? Math.min(1, Math.max(minor.opacity, 0.52)) : minor.opacity;
+    const middleOpacity = strongGridlines ? Math.min(1, Math.max(middle.opacity, 0.72)) : middle.opacity;
+    const majorOpacity = strongGridlines ? Math.min(1, Math.max(major.opacity, 0.92)) : major.opacity;
+    const minorThickness = strongGridlines ? minor.thicknessMm * 1.3 : minor.thicknessMm;
+    const middleThickness = strongGridlines ? middle.thicknessMm * 1.4 : middle.thicknessMm;
+    const majorThickness = strongGridlines ? major.thicknessMm * 1.45 : major.thicknessMm;
 
-    // 1. Minor lines (2 mm) — skip when zoomed very far out (< 0.45) to keep canvas crisp on large sheets
-    const showMinorForZoom = minor.visible && minor.opacity > 0 && view.zoom * view.pxPerMm >= 1.3;
+    // 1. Minor lines (2 mm) — allow slightly lower zoom when strongGridlines is active for classroom projectors
+    const minZoomThreshold = strongGridlines ? 0.95 : 1.3;
+    const showMinorForZoom = minor.visible && minorOpacity > 0 && view.zoom * view.pxPerMm >= minZoomThreshold;
     if (showMinorForZoom) {
-      const lineW = computeLineWidthDevPx(minor.thicknessMm, scaleToDevPx);
+      const lineW = computeLineWidthDevPx(minorThickness, scaleToDevPx);
       const yStart = snapCoordForWidth(gridTopDev, lineW);
       const yEnd = snapCoordForWidth(gridBottomDev, lineW);
       const xStart = snapCoordForWidth(gridLeftDev, lineW);
@@ -194,7 +269,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
 
       ctx.save();
       ctx.strokeStyle = minor.color;
-      ctx.globalAlpha = minor.opacity;
+      ctx.globalAlpha = minorOpacity;
       ctx.lineWidth = lineW;
       ctx.beginPath();
 
@@ -231,10 +306,10 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     }
 
     // 2. Middle lines (10 mm)
-    if (middle.visible && middle.opacity > 0) {
+    if (middle.visible && middleOpacity > 0) {
       const totalMiddleCols = Math.round(config.gridWidthMm / config.middleStepMm);
       const totalMiddleRows = Math.round(config.gridHeightMm / config.middleStepMm);
-      const lineW = computeLineWidthDevPx(middle.thicknessMm, scaleToDevPx);
+      const lineW = computeLineWidthDevPx(middleThickness, scaleToDevPx);
       const yStart = snapCoordForWidth(gridTopDev, lineW);
       const yEnd = snapCoordForWidth(gridBottomDev, lineW);
       const xStart = snapCoordForWidth(gridLeftDev, lineW);
@@ -242,7 +317,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
 
       ctx.save();
       ctx.strokeStyle = middle.color;
-      ctx.globalAlpha = middle.opacity;
+      ctx.globalAlpha = middleOpacity;
       ctx.lineWidth = lineW;
       ctx.beginPath();
 
@@ -273,8 +348,8 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     }
 
     // 3. Major lines (20 mm)
-    if (major.visible && major.opacity > 0) {
-      const lineW = computeLineWidthDevPx(major.thicknessMm, scaleToDevPx);
+    if (major.visible && majorOpacity > 0) {
+      const lineW = computeLineWidthDevPx(majorThickness, scaleToDevPx);
       const yStart = snapCoordForWidth(gridTopDev, lineW);
       const yEnd = snapCoordForWidth(gridBottomDev, lineW);
       const xStart = snapCoordForWidth(gridLeftDev, lineW);
@@ -282,7 +357,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
 
       ctx.save();
       ctx.strokeStyle = major.color;
-      ctx.globalAlpha = major.opacity;
+      ctx.globalAlpha = majorOpacity;
       ctx.lineWidth = lineW;
       ctx.beginPath();
 
@@ -306,8 +381,33 @@ export function GraphPageView({ page }: GraphPageViewProps) {
       ctx.restore();
     }
 
+    if (config.scaleHeaderText && config.scaleHeaderText.trim()) {
+      const headerFontPx = Math.max(9, Math.min(24, 3.2 * scaleToDevPx));
+      const hx = mmToScreen({ xMm: config.gridOffsetXmm, yMm: Math.max(5, config.gridOffsetYmm - 4) }, view);
+      ctx.save();
+      ctx.fillStyle = palette.textPrimary;
+      ctx.font = `600 ${headerFontPx}px "Nunito Sans", "Segoe UI", sans-serif`;
+      ctx.fillText(config.scaleHeaderText.trim(), hx.xPx * dpr, hx.yPx * dpr);
+      ctx.restore();
+    }
+
     ctx.restore();
-  }, [config, cssHeight, cssWidth, pageHeightMm, pageWidthMm, palette, size.height, size.width, view]);
+  }, [
+    config,
+    cssHeight,
+    cssWidth,
+    pageHeightMm,
+    pageWidthMm,
+    palette,
+    size.height,
+    size.width,
+    strongGridlines,
+    view,
+  ]);
+
+  const animSteps = animState.active ? getAnimationStepList(animState.kind) : [];
+  const totalAnimSteps = animState.active ? getAnimationStepCount(animState.kind) : 0;
+  const activeAnimStepMeta = animSteps[Math.min(animSteps.length - 1, animState.stepIndex)];
 
   return (
     <div className="relative h-full w-full overflow-hidden">
@@ -402,7 +502,9 @@ export function GraphPageView({ page }: GraphPageViewProps) {
         className="absolute left-2.5 top-2.5 z-20 flex max-w-[calc(100%-20px)] flex-col items-start gap-1.5"
       >
         <div
-          className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded border px-2.5 py-1 text-[11px] shadow-xs"
+          className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded border px-2.5 py-1 shadow-xs ${
+            presentationMode ? 'text-sm' : 'text-[11px]'
+          }`}
           style={{
             backgroundColor: `${palette.surfaceBg}EB`,
             borderColor: palette.borderColor,
@@ -451,7 +553,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
               >
                 Exact (x, y)…
               </button>
-              {cursorGraphPt && (
+              {cursorGraphPt && !hideCoordinates && (
                 <span className="tabular-nums" style={{ color: palette.textMuted }}>
                   ({formatCleanNumber(cursorGraphPt.x)}, {formatCleanNumber(cursorGraphPt.y)})
                 </span>
@@ -463,9 +565,12 @@ export function GraphPageView({ page }: GraphPageViewProps) {
             <div className="flex items-center gap-2 border-l pl-2 tabular-nums" style={{ borderColor: palette.borderColor }}>
               <span className="font-bold">
                 Trace:{' '}
-                {traceState.x !== null && traceState.y !== null
-                  ? formatPointText({ x: traceState.x, y: traceState.y })
-                  : 'Move or click along a curve'}
+                {formatTraceHudRespectingPrivacy(
+                  traceState.x !== null && traceState.y !== null
+                    ? { x: traceState.x, y: traceState.y }
+                    : null,
+                  hideCoordinates,
+                )}
               </span>
               {traceState.x !== null && (
                 <button
@@ -491,11 +596,12 @@ export function GraphPageView({ page }: GraphPageViewProps) {
           {activeTool === 'gradient' && (
             <div className="flex items-center gap-2 border-l pl-2 tabular-nums" style={{ borderColor: palette.borderColor }}>
               <span className="font-bold">
-                {gradientToolState.p1 && gradientToolState.p2
-                  ? computeTwoPointGradient(gradientToolState.p1, gradientToolState.p2).formulaText
-                  : gradientToolState.p1
-                    ? 'Click 2nd point to draw rise/run triangle'
-                    : 'Click 1st point on grid or curve'}
+                {formatGradientHudRespectingPrivacy(
+                  gradientToolState.p1,
+                  gradientToolState.p2,
+                  hideCoordinates,
+                  hideSolutions,
+                )}
               </span>
               {gradientToolState.p1 && (
                 <button
@@ -532,10 +638,14 @@ export function GraphPageView({ page }: GraphPageViewProps) {
             return (
               <div className="flex flex-wrap items-center gap-2 border-l pl-2 tabular-nums" style={{ borderColor: palette.borderColor }}>
                 {res && res.ok ? (
-                  <span className="font-bold">
-                    Tangent: {res.tangentEquation} · Normal: {res.normalEquation}
-                    {!res.scalesEqual ? ' (unequal scales — angle not 90° on paper)' : ''}
-                  </span>
+                  hideSolutions ? (
+                    <span className="font-bold">Tangent &amp; normal drawn (solutions hidden)</span>
+                  ) : (
+                    <span className="font-bold">
+                      Tangent: {res.tangentEquation} · Normal: {res.normalEquation}
+                      {!res.scalesEqual ? ' (unequal scales — angle not 90° on paper)' : ''}
+                    </span>
+                  )
                 ) : (
                   <span className="font-bold">
                     {targetEq ? 'Click a curve to draw tangent & normal' : 'Add an equation first'}
@@ -554,9 +664,22 @@ export function GraphPageView({ page }: GraphPageViewProps) {
               </div>
             );
           })()}
+
+          {(hideCoordinates || hideSolutions) && (
+            <span
+              className="border-l pl-2 font-bold"
+              style={{ borderColor: palette.borderColor, color: palette.accent }}
+            >
+              {hideCoordinates && hideSolutions
+                ? 'Coordinates & solutions hidden'
+                : hideCoordinates
+                  ? 'Coordinates hidden'
+                  : 'Solutions hidden'}
+            </span>
+          )}
         </div>
 
-        {outOfBounds.outOfBoundsCount > 0 && outOfBounds.suggestedRange && (
+        {outOfBounds.outOfBoundsCount > 0 && outOfBounds.suggestedRange && !hideCoordinates && (
           <div
             role="status"
             className="flex flex-wrap items-center gap-2 rounded border px-2.5 py-1 text-[11px] shadow-xs"
@@ -586,12 +709,163 @@ export function GraphPageView({ page }: GraphPageViewProps) {
         )}
       </div>
 
+      {/* Ephemeral Construction / Dynamic Demo Step Overlay Card (never mutates saved data) */}
+      {animState.active && (
+        <aside
+          aria-label="Teaching animation step"
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`absolute bottom-2.5 left-2.5 z-20 max-w-[330px] rounded border p-2.5 shadow-sm ${
+            presentationMode ? 'text-sm' : 'text-xs'
+          }`}
+          style={{
+            backgroundColor: `${palette.surfaceBg}F2`,
+            borderColor: palette.accent,
+            color: palette.textPrimary,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold" style={{ color: palette.accent }}>
+              {dynamicDemoSnapshot
+                ? dynamicDemoSnapshot.title
+                : activeAnimStepMeta?.title ?? 'Construction step'}
+            </span>
+            <span className="text-[11px] font-bold tabular-nums" style={{ color: palette.textMuted }}>
+              {animState.stepIndex + 1}/{totalAnimSteps}
+            </span>
+          </div>
+
+          <p className="mt-1 text-[11px] leading-snug" style={{ color: palette.textMuted }}>
+            {dynamicDemoSnapshot
+              ? hideSolutions || hideCoordinates
+                ? 'Visual demonstration active.'
+                : dynamicDemoSnapshot.description
+              : activeAnimStepMeta?.description}
+          </p>
+
+          {/* Linear step 1+ mini table preview */}
+          {constructionScene?.kind === 'linear' && animState.stepIndex === 0 && (
+            <div className="mt-2 overflow-x-auto rounded border" style={{ borderColor: palette.borderColor }}>
+              <table className="w-full border-collapse text-center text-[11px] tabular-nums">
+                <tbody>
+                  <tr style={{ backgroundColor: palette.surfaceAltBg }}>
+                    <th className="border-r px-2 py-0.5 font-bold" style={{ borderColor: palette.borderColor }}>
+                      x
+                    </th>
+                    {constructionScene.tableRows.map((row, idx) => (
+                      <td key={idx} className="border-r px-1.5 py-0.5 font-bold last:border-r-0" style={{ borderColor: palette.borderColor }}>
+                        {hideCoordinates ? '?' : formatCleanNumber(row.x)}
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <th className="border-r border-t px-2 py-0.5 font-bold" style={{ borderColor: palette.borderColor }}>
+                      y
+                    </th>
+                    {constructionScene.tableRows.map((row, idx) => (
+                      <td key={idx} className="border-r border-t px-1.5 py-0.5 font-bold last:border-r-0" style={{ borderColor: palette.borderColor }}>
+                        {hideSolutions || hideCoordinates ? '?' : formatCleanNumber(row.y)}
+                      </td>
+                    ))}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Quadratic / Simultaneous summary note when unlocked */}
+          {constructionScene?.kind === 'quadratic' &&
+            animState.stepIndex >= 3 &&
+            !constructionScene.hasRealRoots && (
+              <p className="mt-1.5 text-[11px] font-bold text-[#B42318]">
+                No real roots (discriminant Δ &lt; 0)
+              </p>
+            )}
+
+          {constructionScene?.kind === 'simultaneous' &&
+            animState.stepIndex >= 4 &&
+            !hideSolutions &&
+            !hideCoordinates && (
+              <p className="mt-1.5 text-[11px] font-bold" style={{ color: palette.accent }}>
+                {constructionScene.summary}
+              </p>
+            )}
+
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={stepAnimationBack}
+              disabled={animState.stepIndex <= 0}
+              aria-label="Step back"
+              title="Step back"
+              className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded border disabled:opacity-40"
+              style={{ backgroundColor: palette.surfaceAltBg, borderColor: palette.borderColor }}
+            >
+              <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setAnimationPlaying(!animState.playing)}
+              aria-label={animState.playing ? 'Pause animation' : 'Play animation'}
+              title={animState.playing ? 'Pause' : 'Play'}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded px-2.5 text-[11px] font-bold"
+              style={{ backgroundColor: palette.accent, color: palette.accentContrast }}
+            >
+              {animState.playing ? (
+                <>
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  Pause
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  Play
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={stepAnimationForward}
+              disabled={animState.stepIndex >= totalAnimSteps - 1}
+              aria-label="Step forward"
+              title="Step forward"
+              className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded border disabled:opacity-40"
+              style={{ backgroundColor: palette.surfaceAltBg, borderColor: palette.borderColor }}
+            >
+              <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={restartTeachingAnimation}
+              aria-label="Restart animation"
+              title="Restart"
+              className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded border"
+              style={{ backgroundColor: palette.surfaceAltBg, borderColor: palette.borderColor }}
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={stopTeachingAnimation}
+              aria-label="Stop animation"
+              title="Stop and restore original view"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded border px-2 text-[11px] font-bold"
+              style={{ backgroundColor: palette.surfaceAltBg, borderColor: palette.borderColor }}
+            >
+              <Square className="h-3 w-3" aria-hidden="true" />
+              Stop
+            </button>
+          </div>
+        </aside>
+      )}
+
       {/* Quiet Equation & Data-Join Legend */}
       {(legendEquations.length > 0 || showTableJoinInLegend) && (
         <aside
           aria-label="Graph legend"
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute bottom-2.5 right-2.5 z-20 max-w-[260px] rounded border px-2.5 py-2 text-xs shadow-xs"
+          className={`absolute bottom-2.5 right-2.5 z-20 max-w-[280px] rounded border px-2.5 py-2 shadow-xs ${
+            presentationMode ? 'text-sm' : 'text-xs'
+          }`}
           style={{
             backgroundColor: `${palette.surfaceBg}EB`,
             borderColor: palette.borderColor,
@@ -625,7 +899,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
             </div>
           </div>
           <ul className="space-y-1">
-            {legendEquations.map((eq) => {
+            {legendEquations.map((eq, eqIdx) => {
               const parsed = parseEquation(eq.expression, eq.angleUnit);
               const ineqParsed = parsed.ok && parsed.kind === 'inequality' ? parsed : null;
               const effectiveDash = ineqParsed
@@ -638,6 +912,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
                   ? 'Unwanted shaded'
                   : 'Required shaded'
                 : null;
+              const legendPrivacy = formatLegendItemRespectingPrivacy(eq, eqIdx, hideSolutions);
 
               return (
                 <li key={eq.id} className="flex items-start gap-2">
@@ -665,18 +940,26 @@ export function GraphPageView({ page }: GraphPageViewProps) {
                   </svg>
                   <div className="min-w-0 flex-1">
                     <div className="truncate">
-                      {eq.label ? (
-                        <span className="font-bold">
-                          {eq.label}:{' '}
+                      {legendPrivacy.masked ? (
+                        <span className="font-bold italic" style={{ color: palette.textMuted }}>
+                          {legendPrivacy.text}
                         </span>
-                      ) : null}
-                      <KatexFormula
-                        latex={equationToLatex(eq.expression)}
-                        fallbackText={eq.expression}
-                        className="text-[12px]"
-                      />
+                      ) : (
+                        <>
+                          {eq.label ? (
+                            <span className="font-bold">
+                              {eq.label}:{' '}
+                            </span>
+                          ) : null}
+                          <KatexFormula
+                            latex={equationToLatex(eq.expression)}
+                            fallbackText={eq.expression}
+                            className={presentationMode ? 'text-[14px]' : 'text-[12px]'}
+                          />
+                        </>
+                      )}
                     </div>
-                    {ineqParsed && shadeNote && (
+                    {ineqParsed && shadeNote && !hideSolutions && (
                       <div className="text-[10px]" style={{ color: palette.textMuted }}>
                         {ineqParsed.strict ? 'Dashed (< / >)' : 'Solid (≤ / ≥)'} · {shadeNote}
                       </div>
@@ -699,7 +982,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
                     strokeLinecap="round"
                   />
                 </svg>
-                <span className="truncate text-[11px] font-bold">
+                <span className={`truncate font-bold ${presentationMode ? 'text-xs' : 'text-[11px]'}`}>
                   Table points ({page.dataTable.joinMode})
                 </span>
               </li>
@@ -713,4 +996,5 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     </div>
   );
 }
+
 

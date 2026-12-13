@@ -29,6 +29,7 @@ import {
 } from '../../core/scalesAndAxes';
 import { resolveThemePalette } from '../../core/themes';
 import type { PlottedPointObject } from '../../core/types';
+import { resolveActiveGraphPage } from '../../core/notebooks';
 import { useAppStore } from '../../state/useAppStore';
 
 type LabTab = 'alternatives' | 'compare' | 'guided';
@@ -303,13 +304,14 @@ export function ScaleLabDialog() {
   const activeModal = useAppStore((s) => s.activeModal);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
   const appearance = useAppStore((s) => s.appearance);
   const applyScaleLabConfig = useAppStore((s) => s.applyScaleLabConfig);
   const scaleLabPrefillRange = useAppStore((s) => s.scaleLabPrefillRange);
   const clearScaleLabPrefillRange = useAppStore((s) => s.clearScaleLabPrefillRange);
 
   const palette = resolveThemePalette(appearance);
-  const graphPage = notebook.pages.find((p) => p.kind === 'graph');
+  const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
 
   const [xMinDraft, setXMinDraft] = useState('-5');
   const [xMaxDraft, setXMaxDraft] = useState('5');

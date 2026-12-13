@@ -146,10 +146,15 @@ export function createDefaultAppearance(): AppearanceSettings {
   };
 }
 
+const paletteCache = new WeakMap<AppearanceSettings, ThemePalette>();
+
 export function resolveThemePalette(settings: AppearanceSettings): ThemePalette {
+  const cached = paletteCache.get(settings);
+  if (cached) return cached;
+
   const base = THEME_PRESETS[settings.themeId] ?? THEME_PRESETS.classic;
   const o = settings.overrides;
-  return {
+  const resolved: ThemePalette = {
     ...base,
     paperBg: o.paperBg ?? base.paperBg,
     minorGrid: o.minorGrid ?? base.minorGrid,
@@ -159,4 +164,6 @@ export function resolveThemePalette(settings: AppearanceSettings): ThemePalette 
     marginLine: o.marginLine ?? base.marginLine,
     axisColor: o.axisColor ?? base.axisColor,
   };
+  paletteCache.set(settings, resolved);
+  return resolved;
 }

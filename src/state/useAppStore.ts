@@ -58,18 +58,42 @@ import {
   type OriginPresetId,
   type PaperGeometry,
 } from '../core/scalesAndAxes';
+import {
+  createAddPageCommand,
+  createBlankGraphPage,
+  createBlankRuledPage,
+  createDeletePageCommand,
+  createDuplicatePageCommand,
+  createNewNotebook,
+  createReorderPagesCommand,
+  resolveActiveGraphPage,
+  resolveActiveRuledPage,
+} from '../core/notebooks';
+import {
+  parseAndValidateProjectBackup,
+  serializeProjectBackup,
+} from '../core/projectBackup';
 import { runSelfTests, type SelfTestSuiteResult } from '../core/selfTest';
 import {
+  clearAllAppStorage,
   clearPrimaryReferenceDocument,
   createDefaultWorkspacePreferences,
+  deleteNotebookFromDb,
+  flushNotebookSaveQueue,
+  listAllNotebooks,
+  listNotebookSummaries,
+  loadNotebookById,
   loadPrimaryNotebook,
   loadPrimaryReferenceDocument,
   loadWorkspacePreferences,
+  replaceAllAppStorage,
   resetPrimaryNotebook,
   saveNotebook,
   saveReferenceBinaryFile,
   saveReferenceDocRecord,
   saveWorkspacePreferences,
+  summarizeNotebook,
+  type NotebookSummary,
   type WorkspacePreferences,
 } from '../core/storage';
 import {
@@ -89,6 +113,7 @@ import {
   type AnchorSpace,
   type AngleUnit,
   type AxisScale,
+  type BookletPage,
   type DataTableState,
   type EquationLineStyle,
   type EquationObject,
@@ -131,7 +156,56 @@ import {
   type WorkspaceLayoutConfig,
 } from '../core/workspace';
 import { normaliseEquationInput, parseEquation } from '../core/equations';
+import {
+  getAnimationStepCount,
+  type TeachingAnimationKind,
+  type TeachingAnimationSpeed,
+} from '../core/teaching';
 import { buildTransformedEquationText } from '../core/transformations';
+
+export type TeachingStudioTab = 'animate' | 'presentation' | 'checklist' | 'formulas';
+
+export interface TeachingState {
+  studioOpen: boolean;
+  studioTab: TeachingStudioTab;
+  presentationMode: boolean;
+  teachingPointerEnabled: boolean;
+  strongGridlines: boolean;
+  hideCoordinates: boolean;
+  hideSolutions: boolean;
+  stepWithoutMotion: boolean;
+  checklistCompleted: Record<string, boolean>;
+  animation: {
+    active: boolean;
+    kind: TeachingAnimationKind;
+    playing: boolean;
+    stepIndex: number;
+    progress: number;
+    speed: TeachingAnimationSpeed;
+  };
+}
+
+export function createDefaultTeachingState(): TeachingState {
+  return {
+    studioOpen: false,
+    studioTab: 'animate',
+    presentationMode: false,
+    teachingPointerEnabled: false,
+    strongGridlines: false,
+    hideCoordinates: false,
+    hideSolutions: false,
+    stepWithoutMotion: false,
+    checklistCompleted: {},
+    animation: {
+      active: false,
+      kind: 'linear',
+      playing: false,
+      stepIndex: 0,
+      progress: 1,
+      speed: 1,
+    },
+  };
+}
 
 export interface ShapeToolSettings {
   shapeType: ShapeKind;
@@ -174,6 +248,9 @@ export type ActivePanel =
   | 'points'
   | 'calibration'
   | 'appearance'
+  | 'notebooks'
+  | 'export-print'
+  | 'blank-paper'
   | 'self-test';
 
 export type PanelId = 'graph' | 'writing';
@@ -185,6 +262,9 @@ export interface PanelViewportSize {
 
 interface AppState {
   notebook: Notebook;
+  notebookSummaries: NotebookSummary[];
+  activeGraphPageId: string | null;
+  activeRuledPageId: string | null;
   undoStack: NotebookCommand[];
   redoStack: NotebookCommand[];
 
@@ -296,6 +376,9 @@ interface AppState {
   pdfSelectedAnnotationIds: string[];
   pdfActiveCommentId: string | null;
   pdfEditingAnnotationId: string | null;
+
+  // Day 12: Ephemeral Teaching Mode, Animations & Presentation (never persisted into saved notebook)
+  teaching: TeachingState;
 
   activeModal: ActivePanel;
   selfTestResult: SelfTestSuiteResult | null;
@@ -585,7 +668,55 @@ interface AppState {
   undoPdfAnnotation: () => void;
   redoPdfAnnotation: () => void;
 
+  // Day 12: Teaching Mode, Construction Animations, Presentation & Checklist actions
+  setTeachingStudioOpen: (open: boolean) => void;
+  setTeachingStudioTab: (tab: TeachingStudioTab) => void;
+  enterPresentationMode: () => void;
+  exitPresentationMode: () => void;
+  resetPresentationMode: () => void;
+  setTeachingPointerEnabled: (enabled: boolean) => void;
+  setStrongGridlines: (enabled: boolean) => void;
+  setHideCoordinates: (hidden: boolean) => void;
+  setHideSolutions: (hidden: boolean) => void;
+  setStepWithoutMotion: (enabled: boolean) => void;
+  toggleChecklistStep: (stepId: string) => void;
+  resetChecklist: () => void;
+  startTeachingAnimation: (kind: TeachingAnimationKind, autoPlay?: boolean) => void;
+  stopTeachingAnimation: () => void;
+  setAnimationPlaying: (playing: boolean) => void;
+  setAnimationSpeed: (speed: TeachingAnimationSpeed) => void;
+  setAnimationStep: (stepIndex: number, progress?: number) => void;
+  stepAnimationForward: () => void;
+  stepAnimationBack: () => void;
+  restartTeachingAnimation: () => void;
+  setAnimationProgress: (progress: number) => void;
+
   executeSelfTests: () => void;
+
+  // Day 13: Multi-notebook management, Page navigator, Backup & Clear
+  setActiveGraphPage: (pageId: string) => void;
+  setActiveRuledPage: (pageId: string) => void;
+  refreshNotebookSummaries: () => Promise<void>;
+  createAndOpenNotebook: (title: string) => Promise<void>;
+  renameNotebookById: (notebookId: string, title: string) => Promise<void>;
+  switchToNotebook: (notebookId: string) => Promise<void>;
+  deleteNotebookById: (notebookId: string) => Promise<boolean>;
+  addNotebookPage: (kind: 'graph' | 'ruled', customPage?: BookletPage) => void;
+  duplicateNotebookPage: (pageId: string) => void;
+  deleteNotebookPage: (pageId: string) => boolean;
+  reorderNotebookPages: (nextOrderIds: string[]) => void;
+  exportCompleteProjectJson: () => Promise<{
+    jsonText: string;
+    notebookCount: number;
+    hasReference: boolean;
+  }>;
+  importCompleteProjectJson: (
+    jsonText: string,
+  ) => Promise<
+    | { ok: true; notebookCount: number; hasReference: boolean }
+    | { ok: false; error: string }
+  >;
+  clearAllAppData: () => Promise<void>;
 }
 
 function getGraphPage(notebook: Notebook, pageId: string): GraphPage | undefined {
@@ -601,10 +732,12 @@ function getRuledPage(notebook: Notebook, pageId: string): RuledPage | undefined
 function getPageDimensionsMm(
   notebook: Notebook,
   panel: PanelId,
+  activeGraphPageId: string | null,
+  activeRuledPageId: string | null,
 ): { widthMm: number; heightMm: number; isLargeCanvas: boolean } {
   if (panel === 'graph') {
-    const graphPage = notebook.pages.find((p) => p.kind === 'graph');
-    if (graphPage && graphPage.kind === 'graph') {
+    const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
+    if (graphPage) {
       return {
         widthMm: graphPage.config.pageWidthMm ?? A4_WIDTH_MM,
         heightMm: graphPage.config.pageHeightMm ?? A4_HEIGHT_MM,
@@ -612,8 +745,8 @@ function getPageDimensionsMm(
       };
     }
   } else {
-    const ruledPage = notebook.pages.find((p) => p.kind === 'ruled');
-    if (ruledPage && ruledPage.kind === 'ruled') {
+    const ruledPage = resolveActiveRuledPage(notebook, activeRuledPageId);
+    if (ruledPage) {
       return {
         widthMm: ruledPage.config.pageWidthMm ?? A4_WIDTH_MM,
         heightMm: ruledPage.config.pageHeightMm ?? A4_HEIGHT_MM,
@@ -626,14 +759,26 @@ function getPageDimensionsMm(
 
 function buildPreferencesSnapshot(state: AppState): WorkspacePreferences {
   return {
-    schemaVersion: 1,
+    schemaVersion: SCHEMA_VERSION,
     id: 'workspace-primary',
+    activeNotebookId: state.notebook.id,
     pxPerMm: state.pxPerMm,
     layout: state.layout,
     dock: state.dock,
     appearance: state.appearance,
     ink: state.inkSettings,
   };
+}
+
+function upsertNotebookSummaryInList(
+  summaries: ReadonlyArray<NotebookSummary>,
+  notebook: Notebook,
+): NotebookSummary[] {
+  const nextSummary = summarizeNotebook(notebook);
+  const filtered = summaries.filter((s) => s.id !== notebook.id);
+  return [nextSummary, ...filtered].sort((a, b) =>
+    (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+  );
 }
 
 function persistPrefs(state: AppState): void {
@@ -651,9 +796,13 @@ function createInitialView(pxPerMm: number): ViewTransform {
 
 export const useAppStore = create<AppState>((set, get) => {
   const defaults = createDefaultWorkspacePreferences();
+  const initialNotebook = createDefaultNotebook();
 
   return {
-    notebook: createDefaultNotebook(),
+    notebook: initialNotebook,
+    notebookSummaries: [summarizeNotebook(initialNotebook)],
+    activeGraphPageId: resolveActiveGraphPage(initialNotebook, null)?.id ?? null,
+    activeRuledPageId: resolveActiveRuledPage(initialNotebook, null)?.id ?? null,
     undoStack: [],
     redoStack: [],
 
@@ -760,17 +909,20 @@ export const useAppStore = create<AppState>((set, get) => {
     pdfActiveCommentId: null,
     pdfEditingAnnotationId: null,
 
+    teaching: createDefaultTeachingState(),
+
     activeModal: 'none',
     selfTestResult: null,
 
     initialize: async () => {
       set({ loading: true, loadError: null });
       try {
-        const [loadedNotebook, loadedPrefs, loadedRef] = await Promise.all([
-          loadPrimaryNotebook(),
+        const [loadedPrefs, loadedRef] = await Promise.all([
           loadWorkspacePreferences(),
           loadPrimaryReferenceDocument(),
         ]);
+        const loadedNotebook = await loadPrimaryNotebook(loadedPrefs.activeNotebookId);
+        const summaries = await listNotebookSummaries();
 
         const pxPerMm = loadedPrefs.pxPerMm || DEFAULT_PX_PER_MM;
         const current = get();
@@ -779,8 +931,17 @@ export const useAppStore = create<AppState>((set, get) => {
           writing: { ...current.views.writing, pxPerMm },
         };
 
+        const activeGraphPageId = resolveActiveGraphPage(loadedNotebook, null)?.id ?? null;
+        const activeRuledPageId = resolveActiveRuledPage(loadedNotebook, null)?.id ?? null;
+
         set({
           notebook: loadedNotebook,
+          notebookSummaries:
+            summaries.length > 0
+              ? upsertNotebookSummaryInList(summaries, loadedNotebook)
+              : [summarizeNotebook(loadedNotebook)],
+          activeGraphPageId,
+          activeRuledPageId,
           pxPerMm,
           views: nextViews,
           layout: loadedPrefs.layout,
@@ -796,6 +957,10 @@ export const useAppStore = create<AppState>((set, get) => {
           loading: false,
           loadError: null,
         });
+
+        if (loadedPrefs.activeNotebookId !== loadedNotebook.id) {
+          persistPrefs(get());
+        }
       } catch (error) {
         const message =
           error instanceof Error
@@ -815,29 +980,42 @@ export const useAppStore = create<AppState>((set, get) => {
     resetNotebookToDefault: async () => {
       try {
         const fresh = await resetPrimaryNotebook();
-        set({
-          notebook: fresh,
-          undoStack: [],
-          redoStack: [],
-          selectedPointId: null,
-          selectedAnalysisEquationId: null,
-          analysisHiddenItems: {},
-          traceState: { equationId: null, x: null, y: null, pinned: false },
-          gradientToolState: {
-            p1: null,
-            p2: null,
-            snapMode: 'curve-or-grid',
-            visible: true,
-            equationId: null,
-          },
-          tangentToolState: {
-            equationId: null,
-            x: null,
-            showTangent: true,
-            showNormal: true,
-          },
-          loadError: null,
-          saveError: null,
+        const summaries = await listNotebookSummaries();
+        set((state) => {
+          const nextState = {
+            ...state,
+            notebook: fresh,
+            notebookSummaries: upsertNotebookSummaryInList(summaries, fresh),
+            activeGraphPageId: resolveActiveGraphPage(fresh, null)?.id ?? null,
+            activeRuledPageId: resolveActiveRuledPage(fresh, null)?.id ?? null,
+            undoStack: [],
+            redoStack: [],
+            selectedPointId: null,
+            selectedObjectIds: [],
+            selectedTableRowId: null,
+            editingTextId: null,
+            selectedAnalysisEquationId: null,
+            analysisHiddenItems: {},
+            traceState: { equationId: null, x: null, y: null, pinned: false },
+            gradientToolState: {
+              p1: null,
+              p2: null,
+              snapMode: 'curve-or-grid' as const,
+              visible: true,
+              equationId: null,
+            },
+            tangentToolState: {
+              equationId: null,
+              x: null,
+              showTangent: true,
+              showNormal: true,
+            },
+            solverOverlay: { points: [], horizontalTargetY: null },
+            loadError: null,
+            saveError: null,
+          };
+          persistPrefs(nextState);
+          return nextState;
         });
       } catch (error) {
         const message =
@@ -863,13 +1041,13 @@ export const useAppStore = create<AppState>((set, get) => {
         set({ selectedPointId: null, selectedTableRowId: null });
         return;
       }
-      const gp = get().notebook.pages.find((p) => p.kind === 'graph');
-      const pt =
-        gp && gp.kind === 'graph'
-          ? gp.objects.find(
-              (o): o is PlottedPointObject => o.id === pointId && o.kind === 'point',
-            )
-          : undefined;
+      const state = get();
+      const gp = resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
+      const pt = gp
+        ? gp.objects.find(
+            (o): o is PlottedPointObject => o.id === pointId && o.kind === 'point',
+          )
+        : undefined;
       set({
         selectedPointId: pointId,
         selectedTableRowId: pt?.tableRowId ?? null,
@@ -885,6 +1063,9 @@ export const useAppStore = create<AppState>((set, get) => {
         set({ activeModal: panel, selfTestResult: result });
         return;
       }
+      if (panel === 'notebooks') {
+        void get().refreshNotebookSummaries();
+      }
       set({ activeModal: panel });
     },
 
@@ -895,8 +1076,18 @@ export const useAppStore = create<AppState>((set, get) => {
           graph: { ...state.views.graph, pxPerMm: nextPxPerMm },
           writing: { ...state.views.writing, pxPerMm: nextPxPerMm },
         };
-        const graphDims = getPageDimensionsMm(state.notebook, 'graph');
-        const writingDims = getPageDimensionsMm(state.notebook, 'writing');
+        const graphDims = getPageDimensionsMm(
+          state.notebook,
+          'graph',
+          state.activeGraphPageId,
+          state.activeRuledPageId,
+        );
+        const writingDims = getPageDimensionsMm(
+          state.notebook,
+          'writing',
+          state.activeGraphPageId,
+          state.activeRuledPageId,
+        );
         const gSize = state.panelSizesPx.graph;
         const wSize = state.panelSizesPx.writing;
 
@@ -1084,7 +1275,12 @@ export const useAppStore = create<AppState>((set, get) => {
       if (width <= 0 || height <= 0) return;
       const state = get();
       const prevSize = state.panelSizesPx[panel];
-      const dims = getPageDimensionsMm(state.notebook, panel);
+      const dims = getPageDimensionsMm(
+        state.notebook,
+        panel,
+        state.activeGraphPageId,
+        state.activeRuledPageId,
+      );
       const fitView = computeFitPageView(
         width,
         height,
@@ -1103,15 +1299,13 @@ export const useAppStore = create<AppState>((set, get) => {
       if (wasUninitialized) {
         if (dims.isLargeCanvas) {
           // For large scrolling canvas, start at 100% zoom centred on the grid origin
-          const graphPage = state.notebook.pages.find((p) => p.kind === 'graph');
-          const ox =
-            graphPage && graphPage.kind === 'graph'
-              ? graphPage.config.gridOffsetXmm + graphPage.config.originMm.x
-              : dims.widthMm / 2;
-          const oy =
-            graphPage && graphPage.kind === 'graph'
-              ? graphPage.config.gridOffsetYmm + graphPage.config.originMm.y
-              : dims.heightMm / 2;
+          const graphPage = resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
+          const ox = graphPage
+            ? graphPage.config.gridOffsetXmm + graphPage.config.originMm.x
+            : dims.widthMm / 2;
+          const oy = graphPage
+            ? graphPage.config.gridOffsetYmm + graphPage.config.originMm.y
+            : dims.heightMm / 2;
           const scale = state.pxPerMm;
           initialOrUpdatedView = {
             panX: Math.round(width / 2 - ox * scale),
@@ -1200,7 +1394,12 @@ export const useAppStore = create<AppState>((set, get) => {
       const state = get();
       const size = state.panelSizesPx[panel];
       if (size.width <= 0 || size.height <= 0) return;
-      const dims = getPageDimensionsMm(state.notebook, panel);
+      const dims = getPageDimensionsMm(
+        state.notebook,
+        panel,
+        state.activeGraphPageId,
+        state.activeRuledPageId,
+      );
       const fit = computeFitPageView(
         size.width,
         size.height,
@@ -1218,8 +1417,8 @@ export const useAppStore = create<AppState>((set, get) => {
     fitGraphGrid: () => {
       const state = get();
       const size = state.panelSizesPx.graph;
-      const graphPage = state.notebook.pages.find((p) => p.kind === 'graph');
-      if (size.width <= 0 || size.height <= 0 || !graphPage || graphPage.kind !== 'graph') {
+      const graphPage = resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
+      if (size.width <= 0 || size.height <= 0 || !graphPage) {
         return;
       }
       const { gridOffsetXmm, gridOffsetYmm, gridWidthMm, gridHeightMm } = graphPage.config;
@@ -1241,7 +1440,12 @@ export const useAppStore = create<AppState>((set, get) => {
     resetPanelView: (panel) => {
       const state = get();
       const size = state.panelSizesPx[panel];
-      const dims = getPageDimensionsMm(state.notebook, panel);
+      const dims = getPageDimensionsMm(
+        state.notebook,
+        panel,
+        state.activeGraphPageId,
+        state.activeRuledPageId,
+      );
       const view =
         size.width > 0 && size.height > 0
           ? computeFitBoxView(
@@ -1465,17 +1669,39 @@ export const useAppStore = create<AppState>((set, get) => {
 
     executeNotebookCommand: (command) => {
       const state = get();
+      const stamped: NotebookCommand = {
+        ...command,
+        notebookId: command.notebookId ?? state.notebook.id,
+      };
+      if (stamped.notebookId !== state.notebook.id) {
+        return;
+      }
       const nextHistory = applyCommand(
         {
           notebook: state.notebook,
           undoStack: state.undoStack,
           redoStack: state.redoStack,
         },
-        command,
+        stamped,
+      );
+
+      const nextActiveGraph = resolveActiveGraphPage(
+        nextHistory.notebook,
+        state.activeGraphPageId,
+      );
+      const nextActiveRuled = resolveActiveRuledPage(
+        nextHistory.notebook,
+        state.activeRuledPageId,
       );
 
       set({
         notebook: nextHistory.notebook,
+        notebookSummaries: upsertNotebookSummaryInList(
+          state.notebookSummaries,
+          nextHistory.notebook,
+        ),
+        activeGraphPageId: nextActiveGraph?.id ?? null,
+        activeRuledPageId: nextActiveRuled?.id ?? null,
         undoStack: nextHistory.undoStack,
         redoStack: nextHistory.redoStack,
         lastEditDomain: 'booklet',
@@ -1513,9 +1739,23 @@ export const useAppStore = create<AppState>((set, get) => {
       const validIds = new Set(
         nextHistory.notebook.pages.flatMap((p) => p.objects.map((o) => o.id)),
       );
+      const nextActiveGraph = resolveActiveGraphPage(
+        nextHistory.notebook,
+        state.activeGraphPageId,
+      );
+      const nextActiveRuled = resolveActiveRuledPage(
+        nextHistory.notebook,
+        state.activeRuledPageId,
+      );
 
       set({
         notebook: nextHistory.notebook,
+        notebookSummaries: upsertNotebookSummaryInList(
+          state.notebookSummaries,
+          nextHistory.notebook,
+        ),
+        activeGraphPageId: nextActiveGraph?.id ?? null,
+        activeRuledPageId: nextActiveRuled?.id ?? null,
         undoStack: nextHistory.undoStack,
         redoStack: nextHistory.redoStack,
         selectedObjectIds: state.selectedObjectIds.filter((id) => validIds.has(id)),
@@ -1555,9 +1795,23 @@ export const useAppStore = create<AppState>((set, get) => {
       const validIds = new Set(
         nextHistory.notebook.pages.flatMap((p) => p.objects.map((o) => o.id)),
       );
+      const nextActiveGraph = resolveActiveGraphPage(
+        nextHistory.notebook,
+        state.activeGraphPageId,
+      );
+      const nextActiveRuled = resolveActiveRuledPage(
+        nextHistory.notebook,
+        state.activeRuledPageId,
+      );
 
       set({
         notebook: nextHistory.notebook,
+        notebookSummaries: upsertNotebookSummaryInList(
+          state.notebookSummaries,
+          nextHistory.notebook,
+        ),
+        activeGraphPageId: nextActiveGraph?.id ?? null,
+        activeRuledPageId: nextActiveRuled?.id ?? null,
         undoStack: nextHistory.undoStack,
         redoStack: nextHistory.redoStack,
         selectedObjectIds: state.selectedObjectIds.filter((id) => validIds.has(id)),
@@ -1712,11 +1966,10 @@ export const useAppStore = create<AppState>((set, get) => {
         originMm: nextOrigin,
       };
 
-      const ruledPage = state.notebook.pages.find((p) => p.kind === 'ruled');
+      const ruledPage = resolveActiveRuledPage(state.notebook, state.activeRuledPageId);
       const shouldSyncRuled =
         syncRuledPage &&
-        ruledPage &&
-        ruledPage.kind === 'ruled' &&
+        ruledPage !== undefined &&
         geometry.paperPreset !== 'large-canvas';
 
       const cmd = createUpdatePaperAndRuledCommand(
@@ -1824,11 +2077,10 @@ export const useAppStore = create<AppState>((set, get) => {
           scaleY: nextScaleY,
         };
 
-        const ruledPage = state.notebook.pages.find((p) => p.kind === 'ruled');
+        const ruledPage = resolveActiveRuledPage(state.notebook, state.activeRuledPageId);
         const shouldSyncRuled =
           Boolean(input.syncRuledPage ?? true) &&
           ruledPage !== undefined &&
-          ruledPage.kind === 'ruled' &&
           geom.paperPreset !== 'large-canvas';
 
         const cmd = createUpdatePaperAndRuledCommand(
@@ -2193,9 +2445,9 @@ export const useAppStore = create<AppState>((set, get) => {
       if (state.clipboardObjects.length === 0) return;
       const targetPage = targetPageId
         ? state.notebook.pages.find((p) => p.id === targetPageId)
-        : state.notebook.pages.find(
-            (p) => p.kind === (state.activePageKind === 'writing' ? 'ruled' : 'graph'),
-          );
+        : state.activePageKind === 'writing'
+          ? resolveActiveRuledPage(state.notebook, state.activeRuledPageId)
+          : resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
       if (!targetPage) return;
 
       const graphCfg = targetPage.kind === 'graph' ? targetPage.config : undefined;
@@ -2205,8 +2457,8 @@ export const useAppStore = create<AppState>((set, get) => {
         // Convert graph-anchored objects to paper-anchored if pasted onto a ruled page
         if (targetPage.kind === 'ruled' && (copy.kind === 'shape' || copy.kind === 'text')) {
           if (copy.anchorSpace === 'graph') {
-            const sourceGraph = state.notebook.pages.find((p) => p.kind === 'graph');
-            if (sourceGraph && sourceGraph.kind === 'graph') {
+            const sourceGraph = resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
+            if (sourceGraph) {
               copy = convertObjectAnchorSpace(copy, 'paper', sourceGraph.config);
             } else {
               copy = { ...copy, anchorSpace: 'paper' };
@@ -2214,11 +2466,10 @@ export const useAppStore = create<AppState>((set, get) => {
           }
         }
         if (targetPage.kind === 'ruled' && copy.kind === 'point') {
-          const sourceGraph = state.notebook.pages.find((p) => p.kind === 'graph');
-          const ptMm =
-            sourceGraph && sourceGraph.kind === 'graph'
-              ? anchorToPageMm({ x: copy.x, y: copy.y }, 'graph', sourceGraph.config)
-              : { xMm: 40, yMm: 40 };
+          const sourceGraph = resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
+          const ptMm = sourceGraph
+            ? anchorToPageMm({ x: copy.x, y: copy.y }, 'graph', sourceGraph.config)
+            : { xMm: 40, yMm: 40 };
           copy = {
             id: copy.id,
             kind: 'shape',
@@ -3037,9 +3288,720 @@ export const useAppStore = create<AppState>((set, get) => {
       });
     },
 
+    // Day 12: Ephemeral Teaching Mode & Animation Actions (zero mutation to notebook)
+    setTeachingStudioOpen: (open) =>
+      set((state) => ({
+        teaching: { ...state.teaching, studioOpen: open },
+      })),
+
+    setTeachingStudioTab: (tab) =>
+      set((state) => ({
+        teaching: { ...state.teaching, studioOpen: true, studioTab: tab },
+      })),
+
+    enterPresentationMode: () =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          presentationMode: true,
+          strongGridlines: true,
+        },
+        layout: {
+          ...state.layout,
+          referenceOpen: false,
+        },
+      })),
+
+    exitPresentationMode: () =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          presentationMode: false,
+          teachingPointerEnabled: false,
+        },
+        activeTool: state.activeTool === 'pointer' ? 'interact' : state.activeTool,
+      })),
+
+    resetPresentationMode: () =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          teachingPointerEnabled: false,
+          strongGridlines: state.teaching.presentationMode,
+          hideCoordinates: false,
+          hideSolutions: false,
+          animation: {
+            ...state.teaching.animation,
+            active: false,
+            playing: false,
+            stepIndex: 0,
+            progress: 1,
+          },
+        },
+        activeTool: state.activeTool === 'pointer' ? 'interact' : state.activeTool,
+      })),
+
+    setTeachingPointerEnabled: (enabled) =>
+      set((state) => ({
+        teaching: { ...state.teaching, teachingPointerEnabled: enabled },
+        activeTool: enabled
+          ? 'pointer'
+          : state.activeTool === 'pointer'
+            ? 'interact'
+            : state.activeTool,
+      })),
+
+    setStrongGridlines: (enabled) =>
+      set((state) => ({
+        teaching: { ...state.teaching, strongGridlines: enabled },
+      })),
+
+    setHideCoordinates: (hidden) =>
+      set((state) => ({
+        teaching: { ...state.teaching, hideCoordinates: hidden },
+      })),
+
+    setHideSolutions: (hidden) =>
+      set((state) => ({
+        teaching: { ...state.teaching, hideSolutions: hidden },
+      })),
+
+    setStepWithoutMotion: (enabled) =>
+      set((state) => ({
+        teaching: { ...state.teaching, stepWithoutMotion: enabled },
+      })),
+
+    toggleChecklistStep: (stepId) =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          checklistCompleted: {
+            ...state.teaching.checklistCompleted,
+            [stepId]: !state.teaching.checklistCompleted[stepId],
+          },
+        },
+      })),
+
+    resetChecklist: () =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          checklistCompleted: {},
+        },
+      })),
+
+    startTeachingAnimation: (kind, autoPlay = false) =>
+      set((state) => {
+        const isDynamic =
+          kind === 'axis-movement' ||
+          kind === 'scale-change' ||
+          kind === 'gradient-triangle';
+        return {
+          teaching: {
+            ...state.teaching,
+            animation: {
+              ...state.teaching.animation,
+              active: true,
+              kind,
+              playing: autoPlay,
+              stepIndex: 0,
+              progress: autoPlay && !state.teaching.stepWithoutMotion ? (isDynamic ? 0 : 0.05) : 1,
+            },
+          },
+        };
+      }),
+
+    stopTeachingAnimation: () =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          animation: {
+            ...state.teaching.animation,
+            active: false,
+            playing: false,
+            stepIndex: 0,
+            progress: 1,
+          },
+        },
+      })),
+
+    setAnimationPlaying: (playing) =>
+      set((state) => {
+        const total = getAnimationStepCount(state.teaching.animation.kind);
+        const atVeryEnd =
+          playing &&
+          state.teaching.animation.stepIndex >= total - 1 &&
+          state.teaching.animation.progress >= 0.99;
+        return {
+          teaching: {
+            ...state.teaching,
+            animation: {
+              ...state.teaching.animation,
+              active: true,
+              playing,
+              stepIndex: atVeryEnd ? 0 : state.teaching.animation.stepIndex,
+              progress: atVeryEnd ? 0 : state.teaching.animation.progress,
+            },
+          },
+        };
+      }),
+
+    setAnimationSpeed: (speed) =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          animation: {
+            ...state.teaching.animation,
+            speed,
+          },
+        },
+      })),
+
+    setAnimationStep: (stepIndex, progress = 1) =>
+      set((state) => {
+        const total = getAnimationStepCount(state.teaching.animation.kind);
+        const clamped = Math.max(0, Math.min(total - 1, Math.round(stepIndex)));
+        return {
+          teaching: {
+            ...state.teaching,
+            animation: {
+              ...state.teaching.animation,
+              active: true,
+              playing: false,
+              stepIndex: clamped,
+              progress: Math.max(0, Math.min(1, progress)),
+            },
+          },
+        };
+      }),
+
+    stepAnimationForward: () =>
+      set((state) => {
+        const total = getAnimationStepCount(state.teaching.animation.kind);
+        const nextStep = Math.min(total - 1, state.teaching.animation.stepIndex + 1);
+        return {
+          teaching: {
+            ...state.teaching,
+            animation: {
+              ...state.teaching.animation,
+              active: true,
+              playing: false,
+              stepIndex: nextStep,
+              progress: 1,
+            },
+          },
+        };
+      }),
+
+    stepAnimationBack: () =>
+      set((state) => {
+        const prevStep = Math.max(0, state.teaching.animation.stepIndex - 1);
+        return {
+          teaching: {
+            ...state.teaching,
+            animation: {
+              ...state.teaching.animation,
+              active: true,
+              playing: false,
+              stepIndex: prevStep,
+              progress: 1,
+            },
+          },
+        };
+      }),
+
+    restartTeachingAnimation: () =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          animation: {
+            ...state.teaching.animation,
+            active: true,
+            playing: false,
+            stepIndex: 0,
+            progress: state.teaching.stepWithoutMotion ? 1 : 1,
+          },
+        },
+      })),
+
+    setAnimationProgress: (progress) =>
+      set((state) => ({
+        teaching: {
+          ...state.teaching,
+          animation: {
+            ...state.teaching.animation,
+            progress: Math.max(0, Math.min(1, progress)),
+          },
+        },
+      })),
+
     executeSelfTests: () => {
       const result = runSelfTests();
       set({ selfTestResult: result });
+    },
+
+    setActiveGraphPage: (pageId) => {
+      const state = get();
+      const matched = state.notebook.pages.find(
+        (p) => p.id === pageId && p.kind === 'graph',
+      );
+      if (!matched) return;
+      set({
+        activeGraphPageId: matched.id,
+        activePageKind: 'graph',
+        selectedPointId: null,
+        selectedTableRowId: null,
+        selectedObjectIds: [],
+        editingTextId: null,
+        selectedAnalysisEquationId: null,
+        traceState: { equationId: null, x: null, y: null, pinned: false },
+        gradientToolState: {
+          ...state.gradientToolState,
+          p1: null,
+          p2: null,
+          equationId: null,
+        },
+        tangentToolState: {
+          ...state.tangentToolState,
+          equationId: null,
+          x: null,
+        },
+        solverOverlay: { points: [], horizontalTargetY: null },
+      });
+      get().fitPanelPage('graph');
+    },
+
+    setActiveRuledPage: (pageId) => {
+      const state = get();
+      const matched = state.notebook.pages.find(
+        (p) => p.id === pageId && p.kind === 'ruled',
+      );
+      if (!matched) return;
+      set({
+        activeRuledPageId: matched.id,
+        activePageKind: 'writing',
+        selectedObjectIds: [],
+        editingTextId: null,
+      });
+      get().fitPanelPage('writing');
+    },
+
+    refreshNotebookSummaries: async () => {
+      try {
+        const summaries = await listNotebookSummaries();
+        const active = get().notebook;
+        set({
+          notebookSummaries: upsertNotebookSummaryInList(summaries, active),
+        });
+      } catch {
+        // Keep current summaries if DB read fails transiently
+      }
+    },
+
+    createAndOpenNotebook: async (title) => {
+      const state = get();
+      await saveNotebook(state.notebook);
+      await flushNotebookSaveQueue();
+
+      const fresh = createNewNotebook(title);
+      await saveNotebook(fresh);
+      await flushNotebookSaveQueue();
+
+      const summaries = await listNotebookSummaries();
+      const activeGraphPageId = resolveActiveGraphPage(fresh, null)?.id ?? null;
+      const activeRuledPageId = resolveActiveRuledPage(fresh, null)?.id ?? null;
+
+      set((prev) => {
+        const nextState = {
+          ...prev,
+          notebook: fresh,
+          notebookSummaries: upsertNotebookSummaryInList(summaries, fresh),
+          activeGraphPageId,
+          activeRuledPageId,
+          undoStack: [],
+          redoStack: [],
+          selectedPointId: null,
+          selectedTableRowId: null,
+          selectedObjectIds: [],
+          editingTextId: null,
+          selectedAnalysisEquationId: null,
+          analysisHiddenItems: {},
+          traceState: { equationId: null, x: null, y: null, pinned: false },
+          gradientToolState: {
+            p1: null,
+            p2: null,
+            snapMode: 'curve-or-grid' as const,
+            visible: true,
+            equationId: null,
+          },
+          tangentToolState: {
+            equationId: null,
+            x: null,
+            showTangent: true,
+            showNormal: true,
+          },
+          solverOverlay: { points: [], horizontalTargetY: null },
+          saveError: null,
+        };
+        persistPrefs(nextState);
+        return nextState;
+      });
+      get().fitPanelPage('graph');
+      get().fitPanelPage('writing');
+    },
+
+    renameNotebookById: async (notebookId, title) => {
+      const cleanTitle = title.trim();
+      if (!cleanTitle) return;
+      const state = get();
+      const now = new Date().toISOString();
+      if (state.notebook.id === notebookId) {
+        const updated: Notebook = {
+          ...state.notebook,
+          title: cleanTitle,
+          updatedAt: now,
+        };
+        set((prev) => ({
+          notebook: updated,
+          notebookSummaries: upsertNotebookSummaryInList(prev.notebookSummaries, updated),
+        }));
+        await saveNotebook(updated);
+        await flushNotebookSaveQueue();
+        return;
+      }
+
+      const target = await loadNotebookById(notebookId);
+      if (!target) return;
+      const updated: Notebook = {
+        ...target,
+        title: cleanTitle,
+        updatedAt: now,
+      };
+      await saveNotebook(updated);
+      await flushNotebookSaveQueue();
+      await get().refreshNotebookSummaries();
+    },
+
+    switchToNotebook: async (notebookId) => {
+      const state = get();
+      if (notebookId === state.notebook.id) return;
+
+      await saveNotebook(state.notebook);
+      await flushNotebookSaveQueue();
+
+      const target = await loadNotebookById(notebookId);
+      if (!target) return;
+
+      const summaries = await listNotebookSummaries();
+      const activeGraphPageId = resolveActiveGraphPage(target, null)?.id ?? null;
+      const activeRuledPageId = resolveActiveRuledPage(target, null)?.id ?? null;
+
+      set((prev) => {
+        const nextState = {
+          ...prev,
+          notebook: target,
+          notebookSummaries: upsertNotebookSummaryInList(summaries, target),
+          activeGraphPageId,
+          activeRuledPageId,
+          undoStack: [],
+          redoStack: [],
+          selectedPointId: null,
+          selectedTableRowId: null,
+          selectedObjectIds: [],
+          editingTextId: null,
+          selectedAnalysisEquationId: null,
+          analysisHiddenItems: {},
+          traceState: { equationId: null, x: null, y: null, pinned: false },
+          gradientToolState: {
+            p1: null,
+            p2: null,
+            snapMode: 'curve-or-grid' as const,
+            visible: true,
+            equationId: null,
+          },
+          tangentToolState: {
+            equationId: null,
+            x: null,
+            showTangent: true,
+            showNormal: true,
+          },
+          solverOverlay: { points: [], horizontalTargetY: null },
+          saveError: null,
+        };
+        persistPrefs(nextState);
+        return nextState;
+      });
+      get().fitPanelPage('graph');
+      get().fitPanelPage('writing');
+    },
+
+    deleteNotebookById: async (notebookId) => {
+      const state = get();
+      const all = await listAllNotebooks();
+      if (all.length <= 1) {
+        return false;
+      }
+
+      await flushNotebookSaveQueue();
+      await deleteNotebookFromDb(notebookId);
+
+      const remaining = all.filter((n) => n.id !== notebookId);
+      if (state.notebook.id === notebookId) {
+        const fallback = remaining[0];
+        if (!fallback) return false;
+        const activeGraphPageId = resolveActiveGraphPage(fallback, null)?.id ?? null;
+        const activeRuledPageId = resolveActiveRuledPage(fallback, null)?.id ?? null;
+        set((prev) => {
+          const nextState = {
+            ...prev,
+            notebook: fallback,
+            notebookSummaries: remaining.map(summarizeNotebook),
+            activeGraphPageId,
+            activeRuledPageId,
+            undoStack: [],
+            redoStack: [],
+            selectedPointId: null,
+            selectedTableRowId: null,
+            selectedObjectIds: [],
+            editingTextId: null,
+            selectedAnalysisEquationId: null,
+            analysisHiddenItems: {},
+            solverOverlay: { points: [], horizontalTargetY: null },
+          };
+          persistPrefs(nextState);
+          return nextState;
+        });
+        get().fitPanelPage('graph');
+        get().fitPanelPage('writing');
+      } else {
+        set({
+          notebookSummaries: remaining.map(summarizeNotebook),
+        });
+      }
+      return true;
+    },
+
+    addNotebookPage: (kind, customPage) => {
+      const state = get();
+      const nextNum = state.notebook.pages.length + 1;
+      const newPage: BookletPage =
+        customPage ??
+        (kind === 'graph'
+          ? createBlankGraphPage(nextNum)
+          : createBlankRuledPage(nextNum));
+
+      const insertIdx = state.notebook.pages.length;
+      const cmd = createAddPageCommand(
+        newPage,
+        insertIdx,
+        `Add ${newPage.kind === 'graph' ? 'graph' : 'ruled'} page`,
+      );
+      get().executeNotebookCommand(cmd);
+
+      if (newPage.kind === 'graph') {
+        set({
+          activeGraphPageId: newPage.id,
+          activePageKind: 'graph',
+          selectedPointId: null,
+          selectedTableRowId: null,
+          selectedObjectIds: [],
+        });
+        get().fitPanelPage('graph');
+      } else {
+        set({
+          activeRuledPageId: newPage.id,
+          activePageKind: 'writing',
+          selectedObjectIds: [],
+        });
+        get().fitPanelPage('writing');
+      }
+    },
+
+    duplicateNotebookPage: (pageId) => {
+      const state = get();
+      const source = state.notebook.pages.find((p) => p.id === pageId);
+      if (!source) return;
+      const cmd = createDuplicatePageCommand(source);
+      const prevIds = new Set(state.notebook.pages.map((p) => p.id));
+      get().executeNotebookCommand(cmd);
+
+      const added = get().notebook.pages.find((p) => !prevIds.has(p.id));
+      if (added) {
+        if (added.kind === 'graph') {
+          set({ activeGraphPageId: added.id, activePageKind: 'graph' });
+          get().fitPanelPage('graph');
+        } else {
+          set({ activeRuledPageId: added.id, activePageKind: 'writing' });
+          get().fitPanelPage('writing');
+        }
+      }
+    },
+
+    deleteNotebookPage: (pageId) => {
+      const state = get();
+      if (state.notebook.pages.length <= 1) return false;
+      const index = state.notebook.pages.findIndex((p) => p.id === pageId);
+      if (index < 0) return false;
+      const target = state.notebook.pages[index];
+      const cmd = createDeletePageCommand(target, index);
+      get().executeNotebookCommand(cmd);
+      return true;
+    },
+
+    reorderNotebookPages: (nextOrderIds) => {
+      const state = get();
+      const prevOrderIds = state.notebook.pages.map((p) => p.id);
+      if (
+        prevOrderIds.length === nextOrderIds.length &&
+        prevOrderIds.every((id, i) => id === nextOrderIds[i])
+      ) {
+        return;
+      }
+      const cmd = createReorderPagesCommand(prevOrderIds, nextOrderIds);
+      get().executeNotebookCommand(cmd);
+    },
+
+    exportCompleteProjectJson: async () => {
+      const state = get();
+      await saveNotebook(state.notebook);
+      await flushNotebookSaveQueue();
+
+      const storedNotebooks = await listAllNotebooks();
+      const byId = new Map<string, Notebook>();
+      for (const nb of storedNotebooks) {
+        byId.set(nb.id, nb);
+      }
+      byId.set(state.notebook.id, state.notebook);
+      const notebooks = Array.from(byId.values());
+
+      const jsonText = serializeProjectBackup({
+        notebooks,
+        activeNotebookId: state.notebook.id,
+        preferences: buildPreferencesSnapshot(state),
+        referenceDoc: state.referenceDoc,
+        referenceBytes: state.referenceBytes,
+      });
+      return {
+        jsonText,
+        notebookCount: notebooks.length,
+        hasReference: Boolean(state.referenceDoc && state.referenceBytes),
+      };
+    },
+
+    importCompleteProjectJson: async (jsonText) => {
+      const parsed = parseAndValidateProjectBackup(jsonText);
+      if (!parsed.ok) {
+        return { ok: false, error: parsed.error };
+      }
+      const restored = parsed.value;
+      await replaceAllAppStorage({
+        notebooks: restored.notebooks,
+        preferences: restored.preferences,
+        reference: restored.reference,
+      });
+
+      const activeNotebook =
+        restored.notebooks.find((n) => n.id === restored.activeNotebookId) ??
+        restored.notebooks[0];
+      const pxPerMm = restored.preferences.pxPerMm || DEFAULT_PX_PER_MM;
+
+      set((prev) => ({
+        notebook: activeNotebook,
+        notebookSummaries: restored.notebooks.map(summarizeNotebook),
+        activeGraphPageId: resolveActiveGraphPage(activeNotebook, null)?.id ?? null,
+        activeRuledPageId: resolveActiveRuledPage(activeNotebook, null)?.id ?? null,
+        undoStack: [],
+        redoStack: [],
+        pxPerMm,
+        views: {
+          graph: { ...prev.views.graph, pxPerMm },
+          writing: { ...prev.views.writing, pxPerMm },
+        },
+        layout: restored.preferences.layout,
+        dock: restored.preferences.dock,
+        appearance: restored.preferences.appearance,
+        inkSettings: restored.preferences.ink ?? createDefaultInkSettings(),
+        referenceDoc: restored.reference ? restored.reference.record : null,
+        referenceBytes: restored.reference ? restored.reference.bytes : null,
+        referenceWarning: null,
+        referenceError: null,
+        referenceUndoStack: [],
+        referenceRedoStack: [],
+        pdfSelectedAnnotationIds: [],
+        pdfActiveCommentId: null,
+        pdfEditingAnnotationId: null,
+        selectedPointId: null,
+        selectedTableRowId: null,
+        selectedObjectIds: [],
+        editingTextId: null,
+        selectedAnalysisEquationId: null,
+        analysisHiddenItems: {},
+        solverOverlay: { points: [], horizontalTargetY: null },
+        saveError: null,
+      }));
+
+      get().fitPanelPage('graph');
+      get().fitPanelPage('writing');
+
+      return {
+        ok: true,
+        notebookCount: restored.notebooks.length,
+        hasReference: Boolean(restored.reference),
+      };
+    },
+
+    clearAllAppData: async () => {
+      const { notebook: fresh, preferences: freshPrefs } = await clearAllAppStorage();
+      set((prev) => ({
+        notebook: fresh,
+        notebookSummaries: [summarizeNotebook(fresh)],
+        activeGraphPageId: resolveActiveGraphPage(fresh, null)?.id ?? null,
+        activeRuledPageId: resolveActiveRuledPage(fresh, null)?.id ?? null,
+        undoStack: [],
+        redoStack: [],
+        pxPerMm: freshPrefs.pxPerMm,
+        views: {
+          graph: { ...prev.views.graph, pxPerMm: freshPrefs.pxPerMm },
+          writing: { ...prev.views.writing, pxPerMm: freshPrefs.pxPerMm },
+        },
+        layout: freshPrefs.layout,
+        dock: freshPrefs.dock,
+        appearance: freshPrefs.appearance,
+        inkSettings: freshPrefs.ink ?? createDefaultInkSettings(),
+        referenceDoc: null,
+        referenceBytes: null,
+        referenceWarning: null,
+        referenceError: null,
+        referenceUndoStack: [],
+        referenceRedoStack: [],
+        pdfSelectedAnnotationIds: [],
+        pdfActiveCommentId: null,
+        pdfEditingAnnotationId: null,
+        selectedPointId: null,
+        selectedTableRowId: null,
+        selectedObjectIds: [],
+        editingTextId: null,
+        selectedAnalysisEquationId: null,
+        analysisHiddenItems: {},
+        traceState: { equationId: null, x: null, y: null, pinned: false },
+        gradientToolState: {
+          p1: null,
+          p2: null,
+          snapMode: 'curve-or-grid',
+          visible: true,
+          equationId: null,
+        },
+        tangentToolState: {
+          equationId: null,
+          x: null,
+          showTangent: true,
+          showNormal: true,
+        },
+        solverOverlay: { points: [], horizontalTargetY: null },
+        saveError: null,
+      }));
+      get().fitPanelPage('graph');
+      get().fitPanelPage('writing');
     },
   };
 });

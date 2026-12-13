@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { clampZoom, zoomViewAtScreenPoint } from '../../core/coordinates';
+import { resolveActiveGraphPage, resolveActiveRuledPage } from '../../core/notebooks';
 import type { ThemePalette } from '../../core/themes';
 import { A4_HEIGHT_MM, A4_WIDTH_MM } from '../../core/types';
+import { usePrefersReducedMotion } from '../../core/useReducedMotion';
 import { useAppStore, type PanelId } from '../../state/useAppStore';
 import { MiniMap } from './MiniMap';
 
@@ -17,15 +19,24 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
   const activeTool = useAppStore((s) => s.activeTool);
   const spacePanActive = useAppStore((s) => s.spacePanActive);
   const inkSettings = useAppStore((s) => s.inkSettings);
+  const teachingPointerEnabled = useAppStore((s) => s.teaching.teachingPointerEnabled);
+  const reducedMotion = usePrefersReducedMotion();
   const view = useAppStore((s) => s.views[panelId]);
   const size = useAppStore((s) => s.panelSizesPx[panelId]);
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
+  const activeRuledPageId = useAppStore((s) => s.activeRuledPageId);
   const registerPanelViewportSize = useAppStore((s) => s.registerPanelViewportSize);
   const setActivePageKind = useAppStore((s) => s.setActivePageKind);
   const panPanelBy = useAppStore((s) => s.panPanelBy);
   const setPanelView = useAppStore((s) => s.setPanelView);
 
   const [isDraggingPan, setIsDraggingPan] = useState(false);
+  const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
+  const [laserTrail, setLaserTrail] = useState<Array<{ x: number; y: number; ts: number }>>([]);
+  const [laserPulse, setLaserPulse] = useState(false);
+
+  const pointerLaserActive = teachingPointerEnabled || activeTool === 'pointer';
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const singlePanRef = useRef<{ pointerId: number; lastX: number; lastY: number } | null>(null);
@@ -37,6 +48,26 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
     startPan: number;
     trackRatio: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (!pointerLaserActive) {
+      setLaserPos(null);
+      setLaserTrail([]);
+      setLaserPulse(false);
+    }
+  }, [pointerLaserActive]);
+
+  useEffect(() => {
+    if (!pointerLaserActive || reducedMotion || laserTrail.length === 0) return;
+    const timer = window.setInterval(() => {
+      const cutoff = Date.now() - 260;
+      setLaserTrail((prev) => {
+        const next = prev.filter((pt) => pt.ts >= cutoff);
+        return next.length === prev.length ? prev : next;
+      });
+    }, 60);
+    return () => window.clearInterval(timer);
+  }, [laserTrail.length, pointerLaserActive, reducedMotion]);
 
   // Observe viewport dimensions
   useEffect(() => {
@@ -203,15 +234,31 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
     }
   };
 
-  const panCursor = isDraggingPan
-    ? 'cursor-grabbing'
-    : activeTool === 'hand' || spacePanActive
-      ? 'cursor-grab'
-      : 'cursor-default';
+  const updateLaserFromEvent = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointerLaserActive) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    setLaserPos({ x, y });
+    if (!reducedMotion) {
+      const now = Date.now();
+      setLaserTrail((prev) => [...prev.slice(-6), { x, y, ts: now }]);
+    }
+  };
+
+  const panCursor = pointerLaserActive && !isDraggingPan
+    ? 'cursor-crosshair'
+    : isDraggingPan
+      ? 'cursor-grabbing'
+      : activeTool === 'hand' || spacePanActive
+        ? 'cursor-grab'
+        : 'cursor-default';
 
   // Compute interactive scrollbars for large scrolling canvas (or zoomed-in large paper)
-  const graphPage = notebook.pages.find((p) => p.kind === 'graph');
-  const ruledPage = notebook.pages.find((p) => p.kind === 'ruled');
+  const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
+  const ruledPage = resolveActiveRuledPage(notebook, activeRuledPageId);
   const pageWidthMm =
     panelId === 'graph' && graphPage?.kind === 'graph'
       ? graphPage.config.pageWidthMm
@@ -262,10 +309,73 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
       onPointerMove={handlePointerMove}
       onPointerUp={endPointer}
       onPointerCancel={endPointer}
+      onPointerDownCapture={(e) => {
+        if (!pointerLaserActive) return;
+        updateLaserFromEvent(e);
+        if (!reducedMotion) {
+          setLaserPulse(true);
+          window.setTimeout(() => setLaserPulse(false), 180);
+        }
+      }}
+      onPointerMoveCapture={updateLaserFromEvent}
+      onPointerLeave={() => {
+        setLaserPos(null);
+        setLaserTrail([]);
+      }}
       className={`relative h-full w-full overflow-hidden touch-none select-none ${panCursor}`}
       style={{ backgroundColor: palette.deskBg }}
     >
       {children}
+
+      {/* Teaching Pointer Laser Overlay (works across both Graph and Writing pages) */}
+      {pointerLaserActive && laserPos && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+        >
+          {!reducedMotion &&
+            laserTrail.map((pt, idx) => {
+              const frac = (idx + 1) / (laserTrail.length + 1);
+              const sz = 6 + frac * 6;
+              return (
+                <div
+                  key={`${pt.ts}-${idx}`}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full"
+                  style={{
+                    left: `${pt.x}px`,
+                    top: `${pt.y}px`,
+                    width: `${sz}px`,
+                    height: `${sz}px`,
+                    backgroundColor: '#E11D48',
+                    opacity: frac * 0.28,
+                  }}
+                />
+              );
+            })}
+          <div
+            className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2"
+            style={{
+              left: `${laserPos.x}px`,
+              top: `${laserPos.y}px`,
+              width: laserPulse ? '34px' : '26px',
+              height: laserPulse ? '34px' : '26px',
+              borderColor: 'rgba(225, 29, 72, 0.5)',
+              backgroundColor: 'rgba(225, 29, 72, 0.12)',
+              transition: reducedMotion ? 'none' : 'width 120ms ease, height 120ms ease',
+            }}
+          />
+          <div
+            className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-sm"
+            style={{
+              left: `${laserPos.x}px`,
+              top: `${laserPos.y}px`,
+              width: '13px',
+              height: '13px',
+              backgroundColor: '#E11D48',
+            }}
+          />
+        </div>
+      )}
 
       {/* Horizontal scrollbar for large scrolling canvas / zoomed view */}
       {showHScroll && (

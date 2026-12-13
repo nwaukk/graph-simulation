@@ -12,6 +12,7 @@ import {
   validateScaleInput,
   type OriginPresetId,
 } from '../../core/scalesAndAxes';
+import { resolveActiveGraphPage } from '../../core/notebooks';
 import { resolveThemePalette } from '../../core/themes';
 import type { AxisScale, PaperOrientation, PaperPresetId } from '../../core/types';
 import { useAppStore } from '../../state/useAppStore';
@@ -222,6 +223,7 @@ export function ScaleAxisPaperDialog() {
   const activeModal = useAppStore((s) => s.activeModal);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
   const appearance = useAppStore((s) => s.appearance);
   const updateGraphScale = useAppStore((s) => s.updateGraphScale);
   const applyOriginPreset = useAppStore((s) => s.applyOriginPreset);
@@ -229,7 +231,7 @@ export function ScaleAxisPaperDialog() {
   const updatePaperFormat = useAppStore((s) => s.updatePaperFormat);
 
   const palette = resolveThemePalette(appearance);
-  const graphPage = notebook.pages.find((p) => p.kind === 'graph');
+  const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
 
   const [customW, setCustomW] = useState(
     graphPage?.kind === 'graph' ? String(graphPage.config.pageWidthMm) : '210',

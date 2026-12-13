@@ -291,6 +291,9 @@ export interface GraphPageConfig {
     y: string;
   };
   showAxes: boolean;
+  showTickNumbers?: boolean;
+  scaleHeaderText?: string;
+  paperBg?: string;
   gridSettings: GridSettings;
 }
 
@@ -303,6 +306,9 @@ export interface RuledPageConfig {
   topHeaderMm: number;
   title: string;
   date: string;
+  paperBg?: string;
+  lineColor?: string;
+  marginColor?: string;
 }
 
 export interface GraphPage {

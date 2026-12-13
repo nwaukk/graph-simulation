@@ -138,7 +138,7 @@ export function RuledPageView({ page }: RuledPageViewProps) {
     ctx.shadowColor = 'rgba(27, 42, 74, 0.16)';
     ctx.shadowBlur = 14 * dpr;
     ctx.shadowOffsetY = 4 * dpr;
-    ctx.fillStyle = palette.paperBg;
+    ctx.fillStyle = config.paperBg ?? palette.paperBg;
     ctx.fillRect(pLeft, pTop, pW, pH);
     ctx.restore();
 
@@ -162,7 +162,7 @@ export function RuledPageView({ page }: RuledPageViewProps) {
     const spacing = Math.max(4, config.lineSpacingMm);
 
     ctx.save();
-    ctx.strokeStyle = palette.ruledLine;
+    ctx.strokeStyle = config.lineColor ?? palette.ruledLine;
     ctx.lineWidth = ruleLineW;
     ctx.beginPath();
 
@@ -183,7 +183,7 @@ export function RuledPageView({ page }: RuledPageViewProps) {
       const x = snapCoordForWidth(px, marginLineW);
 
       ctx.save();
-      ctx.strokeStyle = palette.marginLine;
+      ctx.strokeStyle = config.marginColor ?? palette.marginLine;
       ctx.globalAlpha = 0.85;
       ctx.lineWidth = marginLineW;
       ctx.beginPath();
@@ -195,8 +195,11 @@ export function RuledPageView({ page }: RuledPageViewProps) {
 
     ctx.restore();
   }, [
+    config.lineColor,
     config.lineSpacingMm,
+    config.marginColor,
     config.marginXmm,
+    config.paperBg,
     config.showMargin,
     config.topHeaderMm,
     cssHeight,

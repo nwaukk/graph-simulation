@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Activity,
   AlignJustify,
+  BookOpen,
   BoxSelect,
   Calculator,
   Columns2,
@@ -11,6 +12,7 @@ import {
   DraftingCompass,
   Eraser,
   Expand,
+  FilePlus2,
   FileText,
   FlaskConical,
   Grid,
@@ -23,10 +25,14 @@ import {
   Maximize,
   Minimize2,
   MousePointer2,
+  MousePointerClick,
   Palette,
   PanelLeft,
   PanelRight,
   PenTool,
+  Play,
+  Presentation,
+  Printer,
   Redo2,
   RotateCcw,
   Ruler,
@@ -67,7 +73,7 @@ const GROUP_LABELS: Record<DockToolGroupId, string> = {
   maths: 'Equations, Table, Scales & Ruler',
   history: 'Undo & Redo',
   view: 'View Modes',
-  page: 'Page & Theme',
+  page: 'Notebooks, Print & Theme',
 };
 
 interface ToolDockProps {
@@ -119,6 +125,12 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
   const setDockFloatingPos = useAppStore((s) => s.setDockFloatingPos);
   const toggleDockGroupHidden = useAppStore((s) => s.toggleDockGroupHidden);
   const resetDockPosition = useAppStore((s) => s.resetDockPosition);
+
+  const teaching = useAppStore((s) => s.teaching);
+  const setTeachingStudioOpen = useAppStore((s) => s.setTeachingStudioOpen);
+  const enterPresentationMode = useAppStore((s) => s.enterPresentationMode);
+  const exitPresentationMode = useAppStore((s) => s.exitPresentationMode);
+  const setTeachingPointerEnabled = useAppStore((s) => s.setTeachingPointerEnabled);
 
   const palette = resolveThemePalette(appearance);
   const dockRef = useRef<HTMLDivElement | null>(null);
@@ -693,6 +705,23 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
 
               <button
                 type="button"
+                onClick={() =>
+                  setTeachingPointerEnabled(
+                    !(teaching.teachingPointerEnabled || activeTool === 'pointer'),
+                  )
+                }
+                aria-pressed={teaching.teachingPointerEnabled || activeTool === 'pointer'}
+                title="Teaching laser pointer across Graph and Writing pages"
+                aria-label="Teaching laser pointer"
+                className={buttonClass(teaching.teachingPointerEnabled || activeTool === 'pointer')}
+                style={buttonStyle(teaching.teachingPointerEnabled || activeTool === 'pointer')}
+              >
+                <MousePointerClick className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Pointer</span>}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => zoomPanelByFactor(activePageKind, 1.2)}
                 title="Zoom in (+)"
                 aria-label="Zoom in (+)"
@@ -1079,6 +1108,34 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
 
               <button
                 type="button"
+                onClick={() => setTeachingStudioOpen(!teaching.studioOpen)}
+                aria-pressed={teaching.studioOpen}
+                title="Teaching Studio: animations, 12-step checklist & formulas"
+                aria-label="Teaching Studio"
+                className={buttonClass(teaching.studioOpen)}
+                style={buttonStyle(teaching.studioOpen)}
+              >
+                <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Teach</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  teaching.presentationMode ? exitPresentationMode() : enterPresentationMode()
+                }
+                aria-pressed={teaching.presentationMode}
+                title="Classroom presentation mode"
+                aria-label="Presentation mode"
+                className={buttonClass(teaching.presentationMode)}
+                style={buttonStyle(teaching.presentationMode)}
+              >
+                <Presentation className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Present</span>}
+              </button>
+
+              <button
+                type="button"
                 onClick={onToggleFullscreen}
                 aria-pressed={isFullscreen}
                 title={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
@@ -1130,6 +1187,51 @@ export function ToolDock({ slot, isFullscreen, onToggleFullscreen }: ToolDockPro
               >
                 <AlignJustify className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {showLabel && <span>Ruled</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveModal(activeModal === 'notebooks' ? 'none' : 'notebooks')
+                }
+                aria-pressed={activeModal === 'notebooks'}
+                title="Notebooks, page navigator & backup"
+                aria-label="Notebooks and page navigator"
+                className={buttonClass(activeModal === 'notebooks')}
+                style={buttonStyle(activeModal === 'notebooks')}
+              >
+                <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Notebooks</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveModal(activeModal === 'export-print' ? 'none' : 'export-print')
+                }
+                aria-pressed={activeModal === 'export-print'}
+                title="True-size A4/A3 print, PDF, PNG, JPEG, SVG & CSV export"
+                aria-label="Export and print"
+                className={buttonClass(activeModal === 'export-print')}
+                style={buttonStyle(activeModal === 'export-print')}
+              >
+                <Printer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Print / Export</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveModal(activeModal === 'blank-paper' ? 'none' : 'blank-paper')
+                }
+                aria-pressed={activeModal === 'blank-paper'}
+                title="Blank graph paper and ruled sheet generator"
+                aria-label="Blank paper generator"
+                className={buttonClass(activeModal === 'blank-paper')}
+                style={buttonStyle(activeModal === 'blank-paper')}
+              >
+                <FilePlus2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {showLabel && <span>Blank paper</span>}
               </button>
 
               <button

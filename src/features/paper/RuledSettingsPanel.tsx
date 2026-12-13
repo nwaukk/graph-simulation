@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import { resolveActiveRuledPage } from '../../core/notebooks';
 import { resolveThemePalette } from '../../core/themes';
 import { useAppStore } from '../../state/useAppStore';
 
@@ -6,13 +7,14 @@ const SPACING_PRESETS = [6, 7, 8, 10];
 
 export function RuledSettingsPanel() {
   const notebook = useAppStore((s) => s.notebook);
+  const activeRuledPageId = useAppStore((s) => s.activeRuledPageId);
   const appearance = useAppStore((s) => s.appearance);
   const activeModal = useAppStore((s) => s.activeModal);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
   const updateRuledPageConfig = useAppStore((s) => s.updateRuledPageConfig);
 
   const palette = resolveThemePalette(appearance);
-  const ruledPage = notebook.pages.find((p) => p.kind === 'ruled');
+  const ruledPage = resolveActiveRuledPage(notebook, activeRuledPageId);
 
   if (activeModal !== 'ruled-settings' || !ruledPage || ruledPage.kind !== 'ruled') {
     return null;

@@ -3,17 +3,24 @@ import { AlertTriangle, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TopBar } from './components/TopBar';
 import { resolveThemePalette } from './core/themes';
+import { getAnimationStepCount } from './core/teaching';
+import { usePrefersReducedMotion } from './core/useReducedMotion';
 import { AppearanceDialog } from './features/appearance/AppearanceDialog';
 import { ToolDock } from './features/dock/ToolDock';
 import { EquationsTableDrawer } from './features/maths/EquationsTableDrawer';
 import { PointsDialog } from './features/maths/PointsDialog';
 import { ScaleLabDialog } from './features/maths/ScaleLabDialog';
+import { BlankPaperDialog } from './features/notebooks/BlankPaperDialog';
+import { ExportPrintDialog } from './features/notebooks/ExportPrintDialog';
+import { NotebooksDialog } from './features/notebooks/NotebooksDialog';
 import { CalibrationDialog } from './features/paper/CalibrationDialog';
 import { GridSettingsPanel } from './features/paper/GridSettingsPanel';
 import { RuledSettingsPanel } from './features/paper/RuledSettingsPanel';
 import { ScaleAxisPaperDialog } from './features/paper/ScaleAxisPaperDialog';
 import { SelfTestDialog } from './features/selftest/SelfTestDialog';
 import { SelectionInspectorBar } from './features/shapes/SelectionInspectorBar';
+import { PresentationToolbar } from './features/teaching/PresentationToolbar';
+import { TeachingStudioDrawer } from './features/teaching/TeachingStudioDrawer';
 import { WorkspaceArea } from './features/workspace/WorkspaceArea';
 import { useAppStore } from './state/useAppStore';
 
@@ -65,7 +72,12 @@ export default function App() {
   const deletePdfAnnotations = useAppStore((s) => s.deletePdfAnnotations);
   const lastEditDomain = useAppStore((s) => s.lastEditDomain);
   const notebook = useAppStore((s) => s.notebook);
+  const teaching = useAppStore((s) => s.teaching);
+  const exitPresentationMode = useAppStore((s) => s.exitPresentationMode);
+  const setAnimationPlaying = useAppStore((s) => s.setAnimationPlaying);
+  const setAnimationProgress = useAppStore((s) => s.setAnimationProgress);
 
+  const reducedMotion = usePrefersReducedMotion();
   const palette = resolveThemePalette(appearance);
 
   const [confirmResetLoad, setConfirmResetLoad] = useState(false);
@@ -120,13 +132,107 @@ export default function App() {
     }
   }, []);
 
+  // Ephemeral Teaching Animation playback loop (rAF when motion allowed; discrete interval when reduced-motion)
+  useEffect(() => {
+    const { active, playing, kind, speed } = teaching.animation;
+    if (!active || !playing) return;
+
+    if (reducedMotion) {
+      const intervalMs = Math.max(350, Math.round(1600 / speed));
+      const timerId = window.setInterval(() => {
+        const current = useAppStore.getState().teaching.animation;
+        if (!current.active || !current.playing) return;
+        const totalSteps = getAnimationStepCount(current.kind);
+        if (current.stepIndex >= totalSteps - 1) {
+          setAnimationPlaying(false);
+          return;
+        }
+        useAppStore.setState((prev) => ({
+          teaching: {
+            ...prev.teaching,
+            animation: {
+              ...prev.teaching.animation,
+              stepIndex: Math.min(totalSteps - 1, prev.teaching.animation.stepIndex + 1),
+              progress: 1,
+            },
+          },
+        }));
+      }, intervalMs);
+      return () => window.clearInterval(timerId);
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+      const current = useAppStore.getState().teaching.animation;
+      if (!current.active || !current.playing) return;
+
+      const totalSteps = getAnimationStepCount(current.kind);
+      const nextProgress = current.progress + dt * 0.48 * current.speed;
+      if (nextProgress >= 1) {
+        if (current.stepIndex >= totalSteps - 1) {
+          useAppStore.setState((prev) => ({
+            teaching: {
+              ...prev.teaching,
+              animation: {
+                ...prev.teaching.animation,
+                progress: 1,
+                playing: false,
+              },
+            },
+          }));
+          return;
+        }
+        const isDynamic =
+          current.kind === 'axis-movement' ||
+          current.kind === 'scale-change' ||
+          current.kind === 'gradient-triangle';
+        useAppStore.setState((prev) => ({
+          teaching: {
+            ...prev.teaching,
+            animation: {
+              ...prev.teaching.animation,
+              stepIndex: prev.teaching.animation.stepIndex + 1,
+              progress: isDynamic ? 0 : 0.04,
+            },
+          },
+        }));
+      } else {
+        setAnimationProgress(nextProgress);
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    reducedMotion,
+    setAnimationPlaying,
+    setAnimationProgress,
+    teaching.animation.active,
+    teaching.animation.kind,
+    teaching.animation.playing,
+    teaching.animation.speed,
+  ]);
+
   // Global keyboard shortcuts (Space to pan, +/- zoom, 0 fit, Ctrl+Z/Y undo/redo)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && activeModal !== 'none') {
-        e.preventDefault();
-        setActiveModal('none');
-        return;
+      if (e.key === 'Escape') {
+        if (activeModal !== 'none') {
+          e.preventDefault();
+          setActiveModal('none');
+          return;
+        }
+        if (teaching.presentationMode) {
+          e.preventDefault();
+          exitPresentationMode();
+          return;
+        }
       }
 
       if (isTypingTarget(e.target)) {
@@ -252,6 +358,7 @@ export default function App() {
     deletePageObjects,
     deletePdfAnnotations,
     duplicateSelectedObjects,
+    exitPresentationMode,
     fitPanelPage,
     groupSelectedObjects,
     lastEditDomain,
@@ -263,6 +370,7 @@ export default function App() {
     setActiveModal,
     setActiveTool,
     setSpacePanActive,
+    teaching.presentationMode,
     undo,
     ungroupSelectedObjects,
     zoomPanelByFactor,
@@ -276,7 +384,9 @@ export default function App() {
         color: palette.textPrimary,
       }}
     >
-      <TopBar isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+      {!teaching.presentationMode && (
+        <TopBar isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+      )}
 
       {saveError && (
         <div
@@ -385,32 +495,60 @@ export default function App() {
       ) : (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {/* Top docked slot (reserves its own space above panel headers) */}
-          <ToolDock slot="top" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+          {!teaching.presentationMode && (
+            <ToolDock slot="top" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+          )}
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden">
             {/* Left docked slot */}
-            <ToolDock slot="left" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+            {!teaching.presentationMode && (
+              <ToolDock slot="left" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+            )}
 
             {/* Central resizable/tabbed workspace */}
             <WorkspaceArea />
 
             {/* Docked or floating Equations & Data Table drawer */}
-            <ErrorBoundary panelName="Equations and data table">
-              <EquationsTableDrawer />
+            {!teaching.presentationMode && (
+              <ErrorBoundary panelName="Equations and data table">
+                <EquationsTableDrawer />
+              </ErrorBoundary>
+            )}
+
+            {/* Day 12 Teaching Studio Drawer */}
+            <ErrorBoundary panelName="Teaching studio">
+              <TeachingStudioDrawer
+                isFullscreen={isFullscreen}
+                onToggleFullscreen={toggleFullscreen}
+              />
             </ErrorBoundary>
 
             {/* Right docked slot */}
-            <ToolDock slot="right" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+            {!teaching.presentationMode && (
+              <ToolDock slot="right" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+            )}
           </div>
 
           {/* Bottom docked slot */}
-          <ToolDock slot="bottom" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+          {!teaching.presentationMode && (
+            <ToolDock slot="bottom" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+          )}
 
           {/* Floating dock slot (rendered via top-level Portal on document.body) */}
-          <ToolDock slot="floating" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+          {!teaching.presentationMode && (
+            <ToolDock slot="floating" isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
+          )}
 
           {/* Contextual Selection Inspector Bar */}
-          <SelectionInspectorBar />
+          {!teaching.presentationMode && <SelectionInspectorBar />}
+
+          {/* Day 12 Classroom Presentation Toolbar */}
+          <ErrorBoundary panelName="Presentation controls">
+            <PresentationToolbar
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={toggleFullscreen}
+            />
+          </ErrorBoundary>
         </div>
       )}
 
@@ -440,6 +578,18 @@ export default function App() {
 
       <ErrorBoundary panelName="Themes and appearance">
         <AppearanceDialog />
+      </ErrorBoundary>
+
+      <ErrorBoundary panelName="Notebooks and backup">
+        <NotebooksDialog />
+      </ErrorBoundary>
+
+      <ErrorBoundary panelName="Export and true-size printing">
+        <ExportPrintDialog />
+      </ErrorBoundary>
+
+      <ErrorBoundary panelName="Blank graph paper generator">
+        <BlankPaperDialog />
       </ErrorBoundary>
 
       <ErrorBoundary panelName="Self-test">

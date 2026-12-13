@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { screenToMm } from '../../core/coordinates';
+import { resolveActiveGraphPage, resolveActiveRuledPage } from '../../core/notebooks';
 import type { ThemePalette } from '../../core/themes';
 import { A4_HEIGHT_MM, A4_WIDTH_MM } from '../../core/types';
 import { useAppStore, type PanelId } from '../../state/useAppStore';
@@ -16,12 +17,14 @@ export function MiniMap({ panelId, palette }: MiniMapProps) {
   const fitZoom = useAppStore((s) => s.fitZooms[panelId]);
   const size = useAppStore((s) => s.panelSizesPx[panelId]);
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
+  const activeRuledPageId = useAppStore((s) => s.activeRuledPageId);
   const setPanelView = useAppStore((s) => s.setPanelView);
 
   const draggingRef = useRef(false);
 
-  const graphPage = notebook.pages.find((p) => p.kind === 'graph');
-  const ruledPage = notebook.pages.find((p) => p.kind === 'ruled');
+  const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
+  const ruledPage = resolveActiveRuledPage(notebook, activeRuledPageId);
 
   const pageWidthMm =
     panelId === 'graph' && graphPage && graphPage.kind === 'graph'
@@ -100,7 +103,10 @@ export function MiniMap({ panelId, palette }: MiniMapProps) {
         style={{
           width: `${miniW}px`,
           height: `${miniH}px`,
-          backgroundColor: palette.paperBg,
+          backgroundColor:
+            panelId === 'graph'
+              ? graphPage?.config.paperBg ?? palette.paperBg
+              : ruledPage?.config.paperBg ?? palette.paperBg,
           borderColor: palette.borderColor,
         }}
         onPointerDown={(e) => {
@@ -142,8 +148,8 @@ export function MiniMap({ panelId, palette }: MiniMapProps) {
             aria-hidden="true"
             className="pointer-events-none absolute inset-y-0 border-l"
             style={{
-              left: `${(ruledPage?.kind === 'ruled' ? ruledPage.config.marginXmm : 28) * mmToMini}px`,
-              borderColor: palette.marginLine,
+              left: `${(ruledPage ? ruledPage.config.marginXmm : 28) * mmToMini}px`,
+              borderColor: ruledPage?.config.marginColor ?? palette.marginLine,
             }}
           />
         )}

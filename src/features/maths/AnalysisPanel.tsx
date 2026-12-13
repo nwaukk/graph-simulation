@@ -19,6 +19,11 @@ import {
   formatPointText,
 } from '../../core/analysis';
 import { equationToLatex } from '../../core/equations';
+import {
+  formatGradientHudRespectingPrivacy,
+  formatPointTextRespectingPrivacy,
+  formatTraceHudRespectingPrivacy,
+} from '../../core/teaching';
 import type { ThemePalette } from '../../core/themes';
 import type { EquationObject, GraphPage } from '../../core/types';
 import { useAppStore } from '../../state/useAppStore';
@@ -103,6 +108,9 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
   const toggleAnalysisItemHidden = useAppStore((s) => s.toggleAnalysisItemHidden);
   const setAllAnalysisItemsHidden = useAppStore((s) => s.setAllAnalysisItemsHidden);
 
+  const hideCoordinates = useAppStore((s) => s.teaching.hideCoordinates);
+  const hideSolutions = useAppStore((s) => s.teaching.hideSolutions);
+
   const traceState = useAppStore((s) => s.traceState);
   const setTraceState = useAppStore((s) => s.setTraceState);
 
@@ -136,7 +144,9 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
   );
 
   const hiddenMap = selectedEq ? analysisHiddenItems[selectedEq.id] ?? {} : {};
-  const isItemHidden = (key: string) => Boolean(hiddenMap[key]);
+  const isItemHidden = (key: string) => hideSolutions || Boolean(hiddenMap[key]);
+  const ptText = (pt: { x: number; y: number }) =>
+    hideCoordinates ? formatPointTextRespectingPrivacy(pt, true) : formatPointText(pt);
 
   // Tangent X input draft
   const [tangentXInput, setTangentXInput] = useState<string>(
@@ -298,7 +308,10 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
               <span className="font-bold">Trace: </span>
               {traceState.x !== null && traceState.y !== null ? (
                 <span className="font-bold" style={{ color: palette.accent }}>
-                  {formatPointText({ x: traceState.x, y: traceState.y })}
+                  {formatTraceHudRespectingPrivacy(
+                    { x: traceState.x, y: traceState.y },
+                    hideCoordinates,
+                  )}
                 </span>
               ) : (
                 <span style={{ color: palette.textMuted }}>
@@ -400,10 +413,16 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                   color: palette.textPrimary,
                 }}
               >
-                {equations.map((eq) => (
+                {equations.map((eq, idx) => (
                   <option key={eq.id} value={eq.id}>
-                    {eq.label ? `${eq.label}: ${eq.expression}` : eq.expression}
-                    {eq.visible ? '' : ' (hidden)'}
+                    {hideSolutions
+                      ? eq.label
+                        ? `${eq.label} (hidden)`
+                        : `Function ${idx + 1} (hidden)`
+                      : eq.label
+                        ? `${eq.label}: ${eq.expression}`
+                        : eq.expression}
+                    {eq.visible ? '' : ' (off)'}
                   </option>
                 ))}
               </select>
@@ -451,10 +470,16 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                   style={{ backgroundColor: selectedEq.color }}
                 />
                 <div className="min-w-0 overflow-x-auto text-sm">
-                  <KatexFormula
-                    latex={equationToLatex(selectedEq.expression)}
-                    fallbackText={selectedEq.expression}
-                  />
+                  {hideSolutions ? (
+                    <span className="text-xs italic" style={{ color: palette.textMuted }}>
+                      Equation hidden while Solutions are hidden
+                    </span>
+                  ) : (
+                    <KatexFormula
+                      latex={equationToLatex(selectedEq.expression)}
+                      fallbackText={selectedEq.expression}
+                    />
+                  )}
                 </div>
               </div>
             )}
@@ -496,7 +521,7 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                       onToggleHidden={() => toggleAnalysisItemHidden(selectedEq.id, 'xIntercept')}
                       palette={palette}
                     >
-                      {formatPointText(analysis.xIntercept)}
+                      {ptText(analysis.xIntercept)}
                     </ResultRow>
                     <ResultRow
                       label="Y-intercept"
@@ -555,7 +580,9 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                       onToggleHidden={() => toggleAnalysisItemHidden(selectedEq.id, 'yIntercept')}
                       palette={palette}
                     >
-                      {formatPointText(analysis.yIntercept)} (c = {formatExactOrApprox(analysis.c).text})
+                      {hideCoordinates
+                        ? `Hidden (c = ${formatExactOrApprox(analysis.c).text})`
+                        : `${formatPointText(analysis.yIntercept)} (c = ${formatExactOrApprox(analysis.c).text})`}
                     </ResultRow>
                     <ResultRow
                       label="X-intercept"
@@ -564,7 +591,9 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                       palette={palette}
                     >
                       {analysis.xIntercept
-                        ? `${formatPointText(analysis.xIntercept)} (x = ${formatExactOrApprox(analysis.xIntercept.x).text})`
+                        ? hideCoordinates
+                          ? `Hidden (x = ${formatExactOrApprox(analysis.xIntercept.x).text})`
+                          : `${formatPointText(analysis.xIntercept)} (x = ${formatExactOrApprox(analysis.xIntercept.x).text})`
                         : analysis.xInterceptNote}
                     </ResultRow>
                     <ResultRow
@@ -609,7 +638,7 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                       onToggleHidden={() => toggleAnalysisItemHidden(selectedEq.id, 'yIntercept')}
                       palette={palette}
                     >
-                      {formatPointText(analysis.yIntercept)}
+                      {ptText(analysis.yIntercept)}
                     </ResultRow>
                     <ResultRow
                       label="Turning point (vertex)"
@@ -617,7 +646,7 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                       onToggleHidden={() => toggleAnalysisItemHidden(selectedEq.id, 'turningPoint')}
                       palette={palette}
                     >
-                      <span className="font-bold">{formatPointText(analysis.turningPoint)}</span>{' '}
+                      <span className="font-bold">{ptText(analysis.turningPoint)}</span>{' '}
                       <span className="capitalize" style={{ color: palette.textMuted }}>
                         ({analysis.turningPoint.extremum})
                       </span>
@@ -661,7 +690,7 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                       onToggleHidden={() => toggleAnalysisItemHidden(selectedEq.id, 'yIntercept')}
                       palette={palette}
                     >
-                      {formatPointText(analysis.yIntercept)}
+                      {ptText(analysis.yIntercept)}
                     </ResultRow>
                     <ResultRow
                       label="Stationary points"
@@ -680,7 +709,7 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                                 : sp.kind === 'local-minimum'
                                   ? 'Local minimum: '
                                   : 'Stationary inflection: '}
-                              <span className="font-bold">{formatPointText(sp)}</span>
+                              <span className="font-bold">{ptText(sp)}</span>
                             </li>
                           ))}
                         </ul>
@@ -692,7 +721,7 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                       onToggleHidden={() => toggleAnalysisItemHidden(selectedEq.id, 'inflectionPoint')}
                       palette={palette}
                     >
-                      {formatPointText(analysis.inflectionPoint)}
+                      {ptText(analysis.inflectionPoint)}
                     </ResultRow>
                     <ResultRow
                       label="Working"
@@ -718,7 +747,7 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                         onToggleHidden={() => toggleAnalysisItemHidden(selectedEq.id, 'yIntercept')}
                         palette={palette}
                       >
-                        {formatPointText(analysis.yIntercept)}
+                        {ptText(analysis.yIntercept)}
                       </ResultRow>
                     )}
                     <p style={{ color: palette.textMuted }}>{analysis.note}</p>
@@ -859,34 +888,54 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
         </form>
 
         {gradientComputed ? (
-          <div
-            className="mt-2.5 space-y-1 rounded border p-2 text-xs tabular-nums"
-            style={{
-              backgroundColor: palette.surfaceAltBg,
-              borderColor: palette.borderColor,
-            }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>
-                <strong style={{ color: '#D55E00' }}>Rise (Δy):</strong>{' '}
-                {formatExactOrApprox(gradientComputed.dy).text}
-              </span>
-              <span>
-                <strong style={{ color: '#0072B2' }}>Run (Δx):</strong>{' '}
-                {formatExactOrApprox(gradientComputed.dx).text}
-              </span>
+          hideSolutions ? (
+            <div
+              className="mt-2.5 rounded border p-2 text-xs italic"
+              style={{
+                backgroundColor: palette.surfaceAltBg,
+                borderColor: palette.borderColor,
+                color: palette.textMuted,
+              }}
+            >
+              {formatGradientHudRespectingPrivacy(
+                gradientToolState.p1,
+                gradientToolState.p2,
+                hideCoordinates,
+                hideSolutions,
+              )}
             </div>
-            <div className="font-bold">
-              {gradientComputed.formulaText}
+          ) : (
+            <div
+              className="mt-2.5 space-y-1 rounded border p-2 text-xs tabular-nums"
+              style={{
+                backgroundColor: palette.surfaceAltBg,
+                borderColor: palette.borderColor,
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong style={{ color: '#D55E00' }}>Rise (Δy):</strong>{' '}
+                  {formatExactOrApprox(gradientComputed.dy).text}
+                </span>
+                <span>
+                  <strong style={{ color: '#0072B2' }}>Run (Δx):</strong>{' '}
+                  {formatExactOrApprox(gradientComputed.dx).text}
+                </span>
+              </div>
+              <div className="font-bold">
+                {hideCoordinates
+                  ? `m = ${gradientComputed.shortText}`
+                  : gradientComputed.formulaText}
+              </div>
+              <div className="text-[11px] capitalize" style={{ color: palette.textMuted }}>
+                Classification: {gradientComputed.kind} gradient
+              </div>
             </div>
-            <div className="text-[11px] capitalize" style={{ color: palette.textMuted }}>
-              Classification: {gradientComputed.kind} gradient
-            </div>
-          </div>
+          )
         ) : (
           <p className="mt-2 text-[11px]" style={{ color: palette.textMuted }}>
             {gradientToolState.p1
-              ? `P₁ ${formatPointText(gradientToolState.p1)} set — click a 2nd point on the graph.`
+              ? `P₁ ${ptText(gradientToolState.p1)} set — click a 2nd point on the graph.`
               : 'No triangle drawn yet.'}
           </p>
         )}
@@ -940,9 +989,15 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
                     color: palette.textPrimary,
                   }}
                 >
-                  {equations.map((eq) => (
+                  {equations.map((eq, idx) => (
                     <option key={eq.id} value={eq.id}>
-                      {eq.label ? `${eq.label}: ${eq.expression}` : eq.expression}
+                      {hideSolutions
+                        ? eq.label
+                          ? `${eq.label} (hidden)`
+                          : `Function ${idx + 1} (hidden)`
+                        : eq.label
+                          ? `${eq.label}: ${eq.expression}`
+                          : eq.expression}
                     </option>
                   ))}
                 </select>
@@ -999,65 +1054,78 @@ export function AnalysisPanel({ graphPage, palette }: AnalysisPanelProps) {
 
             {tangentComputed && (
               tangentComputed.ok ? (
-                <div
-                  className="space-y-1.5 rounded border p-2.5 text-xs tabular-nums"
-                  style={{
-                    backgroundColor: palette.surfaceAltBg,
-                    borderColor: palette.borderColor,
-                  }}
-                >
-                  <div>
-                    <span className="font-bold">Point: </span>
-                    {formatPointText(tangentComputed.point)}
+                hideSolutions ? (
+                  <div
+                    className="rounded border p-2.5 text-xs italic"
+                    style={{
+                      backgroundColor: palette.surfaceAltBg,
+                      borderColor: palette.borderColor,
+                      color: palette.textMuted,
+                    }}
+                  >
+                    Tangent &amp; normal results hidden while Solutions are hidden.
                   </div>
-
-                  {tangentToolState.showTangent && (
+                ) : (
+                  <div
+                    className="space-y-1.5 rounded border p-2.5 text-xs tabular-nums"
+                    style={{
+                      backgroundColor: palette.surfaceAltBg,
+                      borderColor: palette.borderColor,
+                    }}
+                  >
                     <div>
-                      <span className="font-bold" style={{ color: '#0072B2' }}>
-                        Tangent (m ={' '}
-                        {tangentComputed.tangentSlope === null
-                          ? 'undefined'
-                          : formatExactOrApprox(tangentComputed.tangentSlope).text}
-                        ):{' '}
-                      </span>
-                      <KatexFormula
-                        latex={tangentComputed.tangentLatex}
-                        fallbackText={tangentComputed.tangentEquation}
-                      />
+                      <span className="font-bold">Point: </span>
+                      {ptText(tangentComputed.point)}
                     </div>
-                  )}
 
-                  {tangentToolState.showNormal && (
-                    <div>
-                      <span className="font-bold" style={{ color: '#D55E00' }}>
-                        Normal (m ={' '}
-                        {tangentComputed.normalSlope === null
-                          ? 'undefined'
-                          : formatExactOrApprox(tangentComputed.normalSlope).text}
-                        ):{' '}
-                      </span>
-                      <KatexFormula
-                        latex={tangentComputed.normalLatex}
-                        fallbackText={tangentComputed.normalEquation}
-                      />
-                    </div>
-                  )}
+                    {tangentToolState.showTangent && (
+                      <div>
+                        <span className="font-bold" style={{ color: '#0072B2' }}>
+                          Tangent (m ={' '}
+                          {tangentComputed.tangentSlope === null
+                            ? 'undefined'
+                            : formatExactOrApprox(tangentComputed.tangentSlope).text}
+                          ):{' '}
+                        </span>
+                        <KatexFormula
+                          latex={tangentComputed.tangentLatex}
+                          fallbackText={tangentComputed.tangentEquation}
+                        />
+                      </div>
+                    )}
 
-                  {!tangentComputed.scalesEqual && tangentToolState.showNormal && (
-                    <div
-                      role="note"
-                      className="flex items-start gap-1.5 rounded border px-2 py-1.5 text-[11px] leading-snug"
-                      style={{
-                        backgroundColor: palette.surfaceBg,
-                        borderColor: '#D97706',
-                        color: palette.textPrimary,
-                      }}
-                    >
-                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D97706]" aria-hidden="true" />
-                      <span>{tangentComputed.scaleNote}</span>
-                    </div>
-                  )}
-                </div>
+                    {tangentToolState.showNormal && (
+                      <div>
+                        <span className="font-bold" style={{ color: '#D55E00' }}>
+                          Normal (m ={' '}
+                          {tangentComputed.normalSlope === null
+                            ? 'undefined'
+                            : formatExactOrApprox(tangentComputed.normalSlope).text}
+                          ):{' '}
+                        </span>
+                        <KatexFormula
+                          latex={tangentComputed.normalLatex}
+                          fallbackText={tangentComputed.normalEquation}
+                        />
+                      </div>
+                    )}
+
+                    {!tangentComputed.scalesEqual && tangentToolState.showNormal && (
+                      <div
+                        role="note"
+                        className="flex items-start gap-1.5 rounded border px-2 py-1.5 text-[11px] leading-snug"
+                        style={{
+                          backgroundColor: palette.surfaceBg,
+                          borderColor: '#D97706',
+                          color: palette.textPrimary,
+                        }}
+                      >
+                        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D97706]" aria-hidden="true" />
+                        <span>{tangentComputed.scaleNote}</span>
+                      </div>
+                    )}
+                  </div>
+                )
               ) : (
                 <div className="flex items-start gap-1.5 text-xs text-[#B42318]">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />

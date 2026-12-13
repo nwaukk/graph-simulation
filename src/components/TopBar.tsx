@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Calculator,
   CheckSquare,
   ChevronDown,
   Columns2,
+  FilePlus2,
   FileText,
   HelpCircle,
   Maximize,
@@ -11,6 +13,9 @@ import {
   Palette,
   PanelLeft,
   PanelRight,
+  Play,
+  Presentation,
+  Printer,
   RotateCcw,
   Ruler,
 } from 'lucide-react';
@@ -26,12 +31,17 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
   const layout = useAppStore((s) => s.layout);
   const appearance = useAppStore((s) => s.appearance);
   const activeModal = useAppStore((s) => s.activeModal);
+  const teaching = useAppStore((s) => s.teaching);
+  const notebook = useAppStore((s) => s.notebook);
 
   const setViewMode = useAppStore((s) => s.setViewMode);
   const setReferenceOpen = useAppStore((s) => s.setReferenceOpen);
   const resetWorkspaceLayout = useAppStore((s) => s.resetWorkspaceLayout);
   const resetDockPosition = useAppStore((s) => s.resetDockPosition);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
+  const setTeachingStudioOpen = useAppStore((s) => s.setTeachingStudioOpen);
+  const enterPresentationMode = useAppStore((s) => s.enterPresentationMode);
+  const exitPresentationMode = useAppStore((s) => s.exitPresentationMode);
 
   const palette = resolveThemePalette(appearance);
   const referenceOpen = Boolean(layout.referenceOpen);
@@ -190,6 +200,42 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
 
         <button
           type="button"
+          onClick={() => setTeachingStudioOpen(!teaching.studioOpen)}
+          aria-pressed={teaching.studioOpen}
+          title="Open Teaching Studio: animations, 12-step checklist & formulas"
+          aria-label="Teaching Studio"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs font-bold transition-colors hover:opacity-85"
+          style={{
+            backgroundColor: teaching.studioOpen ? palette.accent : palette.surfaceAltBg,
+            borderColor: teaching.studioOpen ? palette.accent : palette.borderColor,
+            color: teaching.studioOpen ? palette.accentContrast : palette.textPrimary,
+          }}
+        >
+          <Play className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden sm:inline">Teach</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            teaching.presentationMode ? exitPresentationMode() : enterPresentationMode()
+          }
+          aria-pressed={teaching.presentationMode}
+          title="Presentation mode for classroom display"
+          aria-label="Presentation mode"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs font-bold transition-colors hover:opacity-85"
+          style={{
+            backgroundColor: teaching.presentationMode ? palette.accent : palette.surfaceAltBg,
+            borderColor: teaching.presentationMode ? palette.accent : palette.borderColor,
+            color: teaching.presentationMode ? palette.accentContrast : palette.textPrimary,
+          }}
+        >
+          <Presentation className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden md:inline">Present</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onToggleFullscreen}
           aria-pressed={isFullscreen}
           title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -222,6 +268,66 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
         >
           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Reset layout</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveModal(activeModal === 'notebooks' ? 'none' : 'notebooks')}
+          aria-expanded={activeModal === 'notebooks'}
+          title={`Notebooks, pages & backup — ${notebook.title}`}
+          aria-label="Notebooks, pages and project backup"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs font-bold transition-colors hover:opacity-85"
+          style={{
+            backgroundColor:
+              activeModal === 'notebooks' ? palette.accent : palette.surfaceAltBg,
+            borderColor:
+              activeModal === 'notebooks' ? palette.accent : palette.borderColor,
+            color:
+              activeModal === 'notebooks' ? palette.accentContrast : palette.textPrimary,
+          }}
+        >
+          <BookOpen className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden sm:inline">Notebooks</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveModal(activeModal === 'blank-paper' ? 'none' : 'blank-paper')}
+          aria-expanded={activeModal === 'blank-paper'}
+          title="Blank graph paper and ruled sheet generator"
+          aria-label="Blank graph paper generator"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs font-bold transition-colors hover:opacity-85"
+          style={{
+            backgroundColor:
+              activeModal === 'blank-paper' ? palette.accent : palette.surfaceAltBg,
+            borderColor:
+              activeModal === 'blank-paper' ? palette.accent : palette.borderColor,
+            color:
+              activeModal === 'blank-paper' ? palette.accentContrast : palette.textPrimary,
+          }}
+        >
+          <FilePlus2 className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden lg:inline">Blank paper</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveModal(activeModal === 'export-print' ? 'none' : 'export-print')}
+          aria-expanded={activeModal === 'export-print'}
+          title="True-size A4/A3 print, PDF, PNG, JPEG, SVG and CSV export"
+          aria-label="Export and print"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs font-bold transition-colors hover:opacity-85"
+          style={{
+            backgroundColor:
+              activeModal === 'export-print' ? palette.accent : palette.surfaceAltBg,
+            borderColor:
+              activeModal === 'export-print' ? palette.accent : palette.borderColor,
+            color:
+              activeModal === 'export-print' ? palette.accentContrast : palette.textPrimary,
+          }}
+        >
+          <Printer className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden sm:inline">Export / Print</span>
         </button>
 
         <button
