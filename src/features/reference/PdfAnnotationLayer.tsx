@@ -784,7 +784,7 @@ export function PdfAnnotationLayer({
                       }
                     }}
                     rows={3}
-                    className="w-full resize-y bg-transparent text-[#1B2A4A] focus:outline-none"
+                    className="w-full resize-y bg-transparent text-[#1B2A4A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-accent)]"
                     style={{
                       fontSize: `${annot.fontSizePt}px`,
                       lineHeight: 1.3,
@@ -798,7 +798,7 @@ export function PdfAnnotationLayer({
                         ev.preventDefault();
                         deletePdfAnnotations([annot.id]);
                       }}
-                      className="rounded px-1.5 py-0.5 text-[11px] font-bold text-[#D9534F] hover:bg-red-50"
+                      className="rounded px-1.5 py-0.5 text-[11px] font-bold text-[#B42318] hover:bg-red-50"
                     >
                       Delete
                     </button>
@@ -902,7 +902,7 @@ export function PdfAnnotationLayer({
                       }
                       onBlur={() => setPdfEditingId(null)}
                       rows={3}
-                      className="flex-1 resize-none bg-transparent p-1.5 text-[11px] leading-snug text-[#1B2A4A] focus:outline-none"
+                      className="flex-1 resize-none bg-transparent p-1.5 text-[11px] leading-snug text-[#1B2A4A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-accent)]"
                     />
                   ) : (
                     <button
@@ -992,7 +992,7 @@ export function PdfAnnotationLayer({
                         type="button"
                         aria-label="Delete comment"
                         onClick={() => deletePdfAnnotations([annot.id])}
-                        className="rounded p-1 text-[#D9534F] hover:bg-red-50"
+                        className="rounded p-1 text-[#B42318] hover:bg-red-50"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -1006,7 +1006,7 @@ export function PdfAnnotationLayer({
                       updatePdfAnnotation(annot.id, { text: ev.target.value }, false)
                     }
                     rows={3}
-                    className="w-full resize-y rounded border border-slate-200 p-1.5 text-xs focus:outline-none"
+                    className="w-full resize-y rounded border border-slate-200 p-1.5 text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-accent)]"
                   />
                   <div className="mt-1.5 flex justify-end">
                     <button

@@ -6,6 +6,7 @@ import { resolveThemePalette } from './core/themes';
 import { getAnimationStepCount } from './core/teaching';
 import { usePrefersReducedMotion } from './core/useReducedMotion';
 import { AppearanceDialog } from './features/appearance/AppearanceDialog';
+import { FindToolPalette } from './features/dock/FindToolPalette';
 import { ToolDock } from './features/dock/ToolDock';
 import { EquationsTableDrawer } from './features/maths/EquationsTableDrawer';
 import { PointsDialog } from './features/maths/PointsDialog';
@@ -17,6 +18,8 @@ import { CalibrationDialog } from './features/paper/CalibrationDialog';
 import { GridSettingsPanel } from './features/paper/GridSettingsPanel';
 import { RuledSettingsPanel } from './features/paper/RuledSettingsPanel';
 import { ScaleAxisPaperDialog } from './features/paper/ScaleAxisPaperDialog';
+import { UserGuideDialog } from './features/help/UserGuideDialog';
+import { PwaUpdateBanner } from './features/pwa/PwaStatusBar';
 import { SelfTestDialog } from './features/selftest/SelfTestDialog';
 import { SelectionInspectorBar } from './features/shapes/SelectionInspectorBar';
 import { PresentationToolbar } from './features/teaching/PresentationToolbar';
@@ -54,6 +57,10 @@ export default function App() {
   const appearance = useAppStore((s) => s.appearance);
   const activeModal = useAppStore((s) => s.activeModal);
   const activePageKind = useAppStore((s) => s.activePageKind);
+  const openMenuId = useAppStore((s) => s.openMenuId);
+  const findToolOpen = useAppStore((s) => s.findToolOpen);
+  const setOpenMenuId = useAppStore((s) => s.setOpenMenuId);
+  const setFindToolOpen = useAppStore((s) => s.setFindToolOpen);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
   const setActiveTool = useAppStore((s) => s.setActiveTool);
   const setSpacePanActive = useAppStore((s) => s.setSpacePanActive);
@@ -222,7 +229,24 @@ export default function App() {
   // Global keyboard shortcuts (Space to pan, +/- zoom, 0 fit, Ctrl+Z/Y undo/redo)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setFindToolOpen(!findToolOpen);
+        return;
+      }
+
       if (e.key === 'Escape') {
+        if (findToolOpen) {
+          e.preventDefault();
+          setFindToolOpen(false);
+          return;
+        }
+        if (openMenuId !== null) {
+          e.preventDefault();
+          setOpenMenuId(null);
+          return;
+        }
         if (activeModal !== 'none') {
           e.preventDefault();
           setActiveModal('none');
@@ -245,7 +269,6 @@ export default function App() {
         return;
       }
 
-      const mod = e.ctrlKey || e.metaKey;
       if (mod) {
         const lower = e.key.toLowerCase();
         if (lower === 'z' && !e.shiftKey) {
@@ -359,16 +382,20 @@ export default function App() {
     deletePdfAnnotations,
     duplicateSelectedObjects,
     exitPresentationMode,
+    findToolOpen,
     fitPanelPage,
     groupSelectedObjects,
     lastEditDomain,
     notebook.pages,
+    openMenuId,
     pasteClipboardObjects,
     pdfSelectedAnnotationIds,
     redo,
     selectedObjectIds,
     setActiveModal,
     setActiveTool,
+    setFindToolOpen,
+    setOpenMenuId,
     setSpacePanActive,
     teaching.presentationMode,
     undo,
@@ -391,14 +418,14 @@ export default function App() {
       {saveError && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 border-b border-[#D9534F]/40 px-4 py-2 text-sm"
+          className="flex items-center justify-between gap-3 border-b border-[#B42318]/40 px-4 py-2 text-sm"
           style={{
             backgroundColor: palette.surfaceBg,
             color: palette.textPrimary,
           }}
         >
           <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-[#D9534F]" aria-hidden="true" />
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#B42318]" aria-hidden="true" />
             <span>{saveError}</span>
           </div>
           <button
@@ -437,13 +464,13 @@ export default function App() {
           style={{ backgroundColor: palette.deskBg }}
         >
           <div
-            className="max-w-md rounded border border-[#D9534F]/40 p-6 shadow-sm"
+            className="max-w-md rounded border border-[#B42318]/40 p-6 shadow-sm"
             style={{
               backgroundColor: palette.surfaceBg,
               color: palette.textPrimary,
             }}
           >
-            <div className="flex items-center gap-2 text-[#D9534F]">
+            <div className="flex items-center gap-2 text-[#B42318]">
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
               <h1 className="text-base font-bold">Could not open saved notebook</h1>
             </div>
@@ -484,7 +511,7 @@ export default function App() {
                     setConfirmResetLoad(false);
                     void resetNotebookToDefault();
                   }}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded bg-[#D9534F] px-4 py-2 text-sm font-bold text-white"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded bg-[#B42318] px-4 py-2 text-sm font-bold text-white"
                 >
                   Confirm fresh notebook
                 </button>
@@ -592,9 +619,20 @@ export default function App() {
         <BlankPaperDialog />
       </ErrorBoundary>
 
+      <ErrorBoundary panelName="User guide">
+        <UserGuideDialog />
+      </ErrorBoundary>
+
       <ErrorBoundary panelName="Self-test">
         <SelfTestDialog />
       </ErrorBoundary>
+
+      <FindToolPalette
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={toggleFullscreen}
+      />
+
+      <PwaUpdateBanner />
     </div>
   );
 }

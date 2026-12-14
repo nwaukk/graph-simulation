@@ -66,15 +66,15 @@ export function SelfTestDialog() {
               <div
                 className={`mb-4 flex items-center justify-between rounded border px-4 py-3 ${
                   allPassed
-                    ? 'border-[#3F8F6B] bg-[#B8DCC8]/20'
-                    : 'border-[#D9534F] bg-[#D9534F]/15'
+                    ? 'border-[#1B6B4A] bg-[#B8DCC8]/20'
+                    : 'border-[#B42318] bg-[#D9534F]/15'
                 }`}
               >
                 <div className="flex items-center gap-2.5">
                   {allPassed ? (
-                    <CheckCircle2 className="h-5 w-5 shrink-0 text-[#3F8F6B]" aria-hidden="true" />
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-[#1B6B4A]" aria-hidden="true" />
                   ) : (
-                    <XCircle className="h-5 w-5 shrink-0 text-[#D9534F]" aria-hidden="true" />
+                    <XCircle className="h-5 w-5 shrink-0 text-[#B42318]" aria-hidden="true" />
                   )}
                   <span className="text-sm font-bold tabular-nums">
                     {allPassed ? 'ALL CHECKS PASSED' : 'CHECKS FAILED'} ·{' '}
@@ -100,7 +100,7 @@ export function SelfTestDialog() {
                       <p className="text-sm font-bold">{tc.name}</p>
                       <span
                         className={`inline-flex shrink-0 items-center gap-1 text-xs font-bold ${
-                          tc.passed ? 'text-[#3F8F6B]' : 'text-[#D9534F]'
+                          tc.passed ? 'text-[#1B6B4A]' : 'text-[#B42318]'
                         }`}
                       >
                         {tc.passed ? (

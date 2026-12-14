@@ -216,7 +216,7 @@ export function PageThumbnailCard({
                 setConfirmDelete(false);
                 onDelete();
               }}
-              className="min-h-[32px] rounded bg-[#D9534F] px-2 text-xs font-bold text-white"
+              className="min-h-[32px] rounded bg-[#B42318] px-2 text-xs font-bold text-white"
             >
               Delete
             </button>

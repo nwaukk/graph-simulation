@@ -10,7 +10,13 @@ export type ReferenceLayoutMode =
 export type DockPosition = 'left' | 'right' | 'top' | 'bottom' | 'floating';
 export type DockOrientation = 'horizontal' | 'vertical';
 export type DockDensity = 'compact' | 'expanded';
-export type DockToolGroupId = 'ink' | 'shapes' | 'navigation' | 'maths' | 'history' | 'view' | 'page';
+export type DockToolGroupId =
+  | 'select'
+  | 'write'
+  | 'shapes'
+  | 'erase'
+  | 'instruments'
+  | 'graph';
 export type ActiveTool =
   | 'interact'
   | 'hand'
@@ -46,6 +52,8 @@ export interface DockConfig {
   collapsed: boolean;
   floatingPos: { x: number; y: number };
   hiddenGroups: DockToolGroupId[];
+  pinnedTools: string[];
+  lastUsedByGroup: Partial<Record<DockToolGroupId, string>>;
 }
 
 export interface WorkspaceLayoutConfig {
@@ -73,6 +81,15 @@ export function createDefaultDockConfig(): DockConfig {
     collapsed: false,
     floatingPos: { x: 20, y: 72 },
     hiddenGroups: [],
+    pinnedTools: [],
+    lastUsedByGroup: {
+      select: 'select-click',
+      write: 'write-fountain',
+      shapes: 'shape-line',
+      erase: 'erase-stroke',
+      instruments: 'inst-ruler',
+      graph: 'graph-point',
+    },
   };
 }
 

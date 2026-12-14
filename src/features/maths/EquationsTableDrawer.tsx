@@ -56,6 +56,7 @@ export function EquationsTableDrawer() {
   const clampFloating = () => {
     if (!floatingRef.current || useAppStore.getState().dataDrawerMode !== 'floating') return;
     const rect = floatingRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const cur = useAppStore.getState().dataDrawerFloatingPos;
     const clamped = clampFloatingDockPosition(
       cur,
@@ -71,7 +72,8 @@ export function EquationsTableDrawer() {
     if (dataDrawerOpen && isFloating) {
       clampFloating();
     }
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataDrawerOpen, isFloating, dataDrawerCollapsed, dataDrawerTab]);
 
   useEffect(() => {
     if (!dataDrawerOpen || !isFloating) return;
@@ -212,7 +214,7 @@ export function EquationsTableDrawer() {
       className={`flex flex-col overflow-hidden ${
         isFloating
           ? 'w-[min(410px,calc(100vw-16px))] max-h-[calc(100vh-80px)] rounded border shadow-[0_12px_32px_rgba(15,23,42,0.22)]'
-          : 'h-full w-[min(395px,90vw)] shrink-0 border-l'
+          : 'fixed right-2 top-16 bottom-2 z-40 w-[min(395px,calc(100vw-16px))] rounded border shadow-[0_12px_32px_rgba(15,23,42,0.22)] lg:static lg:right-auto lg:top-auto lg:bottom-auto lg:z-20 lg:h-full lg:w-[min(395px,36vw)] lg:max-w-[420px] lg:shrink-0 lg:rounded-none lg:border-y-0 lg:border-r-0 lg:border-l lg:shadow-none'
       }`}
       style={{
         backgroundColor: palette.surfaceBg,

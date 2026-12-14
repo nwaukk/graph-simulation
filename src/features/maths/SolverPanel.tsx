@@ -225,7 +225,8 @@ export function SolverPanel() {
     [graphPage],
   );
 
-  const [activeTab, setActiveTab] = useState<SolverTab>('simultaneous');
+  const activeTab = useAppStore((s) => s.activeSolverTab);
+  const setActiveTab = useAppStore((s) => s.setActiveSolverTab);
   const [angleUnit, setAngleUnit] = useState<AngleUnit>('deg');
 
   // Tab 1: Simultaneous state

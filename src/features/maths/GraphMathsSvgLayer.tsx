@@ -185,6 +185,7 @@ export function GraphMathsSvgLayer({
   const animState = teaching.animation;
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const lastReportedCursorRef = useRef<GraphPoint | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [hoverPointPreview, setHoverPointPreview] = useState<GraphPoint | null>(null);
   const [hoverGradientP2, setHoverGradientP2] = useState<GraphPoint | null>(null);
@@ -709,11 +710,19 @@ export function GraphMathsSvgLayer({
     if (!coords) return;
 
     if (isInsideGridMm(coords.gridMm)) {
-      const snappedOrRaw = computePlotCoord(coords.gridMm, e.altKey);
-      onCursorGraphChange?.(snappedOrRaw);
       if (activeTool === 'point' && !disablePointerLayer) {
+        const snappedOrRaw = computePlotCoord(coords.gridMm, e.altKey);
+        const prevCursor = lastReportedCursorRef.current;
+        if (!prevCursor || prevCursor.x !== snappedOrRaw.x || prevCursor.y !== snappedOrRaw.y) {
+          lastReportedCursorRef.current = snappedOrRaw;
+          onCursorGraphChange?.(snappedOrRaw);
+        }
         setHoverPointPreview(snappedOrRaw);
       } else {
+        if (lastReportedCursorRef.current !== null) {
+          lastReportedCursorRef.current = null;
+          onCursorGraphChange?.(null);
+        }
         setHoverPointPreview(null);
       }
 
@@ -745,7 +754,10 @@ export function GraphMathsSvgLayer({
         setHoverGradientP2(null);
       }
     } else {
-      onCursorGraphChange?.(null);
+      if (lastReportedCursorRef.current !== null) {
+        lastReportedCursorRef.current = null;
+        onCursorGraphChange?.(null);
+      }
       setHoverPointPreview(null);
       if (!dragState) setHoverGradientP2(null);
     }
@@ -868,7 +880,10 @@ export function GraphMathsSvgLayer({
 
   const handleSvgPointerLeave = () => {
     setHoverPointPreview(null);
-    onCursorGraphChange?.(null);
+    if (lastReportedCursorRef.current !== null) {
+      lastReportedCursorRef.current = null;
+      onCursorGraphChange?.(null);
+    }
   };
 
   const scaleToCssPx = view.pxPerMm * view.zoom;
@@ -2968,161 +2983,204 @@ export function GraphMathsSvgLayer({
           </g>
         )}
 
-        {/* Plotted Points */}
+        {/* Plotted Points (culled to visible sheet and simplified when >200 points so 2,000 rows stay fast) */}
         <g>
-          {points.map((pt) => {
-            const isDraggingThis =
-              dragState?.kind === 'point' && dragState.pointId === pt.id;
-            const drawX = isDraggingThis ? dragState.previewX : pt.x;
-            const drawY = isDraggingThis ? dragState.previewY : pt.y;
-            const pos = graphToScreen({ x: drawX, y: drawY });
-            const isSelected =
-              selectedPointId === pt.id ||
-              selectedObjectIds.includes(pt.id) ||
-              (pt.tableRowId !== undefined && selectedTableRowId === pt.tableRowId);
+          {(() => {
+            const isDensePointSet = points.length > 200;
+            const padX = Math.max(1, (visibleRange.xMax - visibleRange.xMin) * 0.15);
+            const padY = Math.max(1, (visibleRange.yMax - visibleRange.yMin) * 0.15);
+            return points.map((pt) => {
+              const isDraggingThis =
+                dragState?.kind === 'point' && dragState.pointId === pt.id;
+              const drawX = isDraggingThis ? dragState.previewX : pt.x;
+              const drawY = isDraggingThis ? dragState.previewY : pt.y;
+              const isSelected =
+                selectedPointId === pt.id ||
+                selectedObjectIds.includes(pt.id) ||
+                (pt.tableRowId !== undefined && selectedTableRowId === pt.tableRowId);
 
-            const textParts: string[] = [];
-            if (pt.label.trim()) textParts.push(pt.label.trim());
-            if (pt.showCoordinates && !hideCoordinates) {
-              textParts.push(`(${formatCleanNumber(drawX)}, ${formatCleanNumber(drawY)})`);
-            }
-            const displayLabel = textParts.join(' ');
+              if (
+                !isDraggingThis &&
+                !isSelected &&
+                (drawX < visibleRange.xMin - padX ||
+                  drawX > visibleRange.xMax + padX ||
+                  drawY < visibleRange.yMin - padY ||
+                  drawY > visibleRange.yMax + padY)
+              ) {
+                return null;
+              }
 
-            return (
-              <g
-                key={pt.id}
-                transform={`translate(${pos.xPx}, ${pos.yPx})`}
-                className={
-                  activeTool === 'interact' || activeTool === 'point'
-                    ? 'cursor-grab active:cursor-grabbing'
-                    : ''
-                }
-                onPointerDown={(e) => {
-                  if (disablePointerLayer || e.button !== 0 || e.altKey) return;
-                  if (activeTool !== 'interact' && activeTool !== 'point') return;
-                  e.stopPropagation();
-                  setSelectedPointId(pt.id);
-                  if (e.shiftKey) {
-                    const exists = selectedObjectIds.includes(pt.id);
-                    setSelectedObjectIds(
-                      exists
-                        ? selectedObjectIds.filter((id) => id !== pt.id)
-                        : [...selectedObjectIds, pt.id],
-                    );
-                  } else {
-                    const groupIds = pt.groupId
-                      ? page.objects.filter((o) => o.groupId === pt.groupId).map((o) => o.id)
-                      : [pt.id];
-                    setSelectedObjectIds(groupIds);
+              const pos = graphToScreen({ x: drawX, y: drawY });
+
+              const textParts: string[] = [];
+              if (pt.label.trim()) textParts.push(pt.label.trim());
+              if (pt.showCoordinates && !hideCoordinates) {
+                textParts.push(`(${formatCleanNumber(drawX)}, ${formatCleanNumber(drawY)})`);
+              }
+              const displayLabel = textParts.join(' ');
+
+              if (isDensePointSet && !isSelected && !isDraggingThis) {
+                return (
+                  <circle
+                    key={pt.id}
+                    cx={pos.xPx}
+                    cy={pos.yPx}
+                    r={3.2}
+                    fill={pt.marker === 'circle' ? palette.paperBg : pt.color}
+                    stroke={pt.color}
+                    strokeWidth={1.6}
+                    className={
+                      activeTool === 'interact' || activeTool === 'point'
+                        ? 'cursor-pointer'
+                        : ''
+                    }
+                    onPointerDown={(e) => {
+                      if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                      if (activeTool !== 'interact' && activeTool !== 'point') return;
+                      e.stopPropagation();
+                      setSelectedPointId(pt.id);
+                      setSelectedObjectIds([pt.id]);
+                    }}
+                  />
+                );
+              }
+
+              return (
+                <g
+                  key={pt.id}
+                  transform={`translate(${pos.xPx}, ${pos.yPx})`}
+                  className={
+                    activeTool === 'interact' || activeTool === 'point'
+                      ? 'cursor-grab active:cursor-grabbing'
+                      : ''
                   }
-                  svgRef.current?.setPointerCapture(e.pointerId);
-                  setDragState({
-                    kind: 'point',
-                    pointerId: e.pointerId,
-                    pointId: pt.id,
-                    startX: pt.x,
-                    startY: pt.y,
-                    previewX: pt.x,
-                    previewY: pt.y,
-                    moved: false,
-                  });
-                }}
-              >
-                <circle cx={0} cy={0} r={14} fill="transparent" />
+                  onPointerDown={(e) => {
+                    if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                    if (activeTool !== 'interact' && activeTool !== 'point') return;
+                    e.stopPropagation();
+                    setSelectedPointId(pt.id);
+                    if (e.shiftKey) {
+                      const exists = selectedObjectIds.includes(pt.id);
+                      setSelectedObjectIds(
+                        exists
+                          ? selectedObjectIds.filter((id) => id !== pt.id)
+                          : [...selectedObjectIds, pt.id],
+                      );
+                    } else {
+                      const groupIds = pt.groupId
+                        ? page.objects.filter((o) => o.groupId === pt.groupId).map((o) => o.id)
+                        : [pt.id];
+                      setSelectedObjectIds(groupIds);
+                    }
+                    svgRef.current?.setPointerCapture(e.pointerId);
+                    setDragState({
+                      kind: 'point',
+                      pointerId: e.pointerId,
+                      pointId: pt.id,
+                      startX: pt.x,
+                      startY: pt.y,
+                      previewX: pt.x,
+                      previewY: pt.y,
+                      moved: false,
+                    });
+                  }}
+                >
+                  <circle cx={0} cy={0} r={14} fill="transparent" />
 
-                {isSelected && (
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={9.5}
-                    fill={`${pt.color}22`}
-                    stroke={pt.color}
-                    strokeWidth={1.5}
-                    strokeDasharray="3 2"
-                  />
-                )}
+                  {isSelected && (
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={9.5}
+                      fill={`${pt.color}22`}
+                      stroke={pt.color}
+                      strokeWidth={1.5}
+                      strokeDasharray="3 2"
+                    />
+                  )}
 
-                {pt.marker === 'cross' && (
-                  <>
-                    <line
-                      x1={-5}
-                      y1={-5}
-                      x2={5}
-                      y2={5}
+                  {pt.marker === 'cross' && (
+                    <>
+                      <line
+                        x1={-5}
+                        y1={-5}
+                        x2={5}
+                        y2={5}
+                        stroke={palette.paperBg}
+                        strokeWidth={4}
+                        strokeLinecap="round"
+                      />
+                      <line
+                        x1={5}
+                        y1={-5}
+                        x2={-5}
+                        y2={5}
+                        stroke={palette.paperBg}
+                        strokeWidth={4}
+                        strokeLinecap="round"
+                      />
+                      <line
+                        x1={-4.5}
+                        y1={-4.5}
+                        x2={4.5}
+                        y2={4.5}
+                        stroke={pt.color}
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                      />
+                      <line
+                        x1={4.5}
+                        y1={-4.5}
+                        x2={-4.5}
+                        y2={4.5}
+                        stroke={pt.color}
+                        strokeWidth={2.2}
+                        strokeLinecap="round"
+                      />
+                    </>
+                  )}
+
+                  {pt.marker === 'dot' && (
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={4.5}
+                      fill={pt.color}
                       stroke={palette.paperBg}
-                      strokeWidth={4}
-                      strokeLinecap="round"
+                      strokeWidth={1.8}
                     />
-                    <line
-                      x1={5}
-                      y1={-5}
-                      x2={-5}
-                      y2={5}
-                      stroke={palette.paperBg}
-                      strokeWidth={4}
-                      strokeLinecap="round"
-                    />
-                    <line
-                      x1={-4.5}
-                      y1={-4.5}
-                      x2={4.5}
-                      y2={4.5}
+                  )}
+
+                  {pt.marker === 'circle' && (
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={4.8}
+                      fill={palette.paperBg}
                       stroke={pt.color}
                       strokeWidth={2.2}
-                      strokeLinecap="round"
                     />
-                    <line
-                      x1={4.5}
-                      y1={-4.5}
-                      x2={-4.5}
-                      y2={4.5}
-                      stroke={pt.color}
-                      strokeWidth={2.2}
-                      strokeLinecap="round"
-                    />
-                  </>
-                )}
+                  )}
 
-                {pt.marker === 'dot' && (
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={4.5}
-                    fill={pt.color}
-                    stroke={palette.paperBg}
-                    strokeWidth={1.8}
-                  />
-                )}
-
-                {pt.marker === 'circle' && (
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={4.8}
-                    fill={palette.paperBg}
-                    stroke={pt.color}
-                    strokeWidth={2.2}
-                  />
-                )}
-
-                {displayLabel && (
-                  <text
-                    x={8}
-                    y={-8}
-                    fill={pt.color}
-                    stroke={palette.paperBg}
-                    strokeWidth={3.2}
-                    paintOrder="stroke"
-                    fontSize={pointLabelFontPx}
-                    fontWeight={700}
-                    style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}
-                  >
-                    {displayLabel}
-                  </text>
-                )}
-              </g>
-            );
-          })}
+                  {displayLabel && (
+                    <text
+                      x={8}
+                      y={-8}
+                      fill={pt.color}
+                      stroke={palette.paperBg}
+                      strokeWidth={3.2}
+                      paintOrder="stroke"
+                      fontSize={pointLabelFontPx}
+                      fontWeight={700}
+                      style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}
+                    >
+                      {displayLabel}
+                    </text>
+                  )}
+                </g>
+              );
+            });
+          })()}
         </g>
 
         {/* Live Point Tool hover preview */}

@@ -63,3 +63,21 @@ WORKING RULES
 
 ROADMAP
 1 Foundation and graph paper. 2 Workspace and navigation. 3 Scales, axes and points. 4 Scale laboratory. 5 Handwriting and stylus. 6 Shapes, selection and instruments. 7 Equations and data table. 8 Graph analysis and gradients. 9 Simultaneous equations and solver. 10 Other graphs and transformations. 11 PDF workspace. 12 Teaching mode and animation. 13 Notebooks, export and print. 14 Final audit, offline and publishing.
+
+TOOL GROUPING (apply to every existing and future tool)
+- Tool Dock (hands-on tools — one button per non-empty group, last-used shown for 1-click access, arrow/long-press opens group list, up to 6 pinned favourites, Undo/Redo/Zoom always visible, contextual Settings shows only active tool options):
+  1. Select: click select (move/resize/rotate), rectangle select, lasso select, hand (pan).
+  2. Write: built handwriting pens (fountain, ballpoint, marker thickness) and highlighter.
+  3. Shapes: line, arrow, two-way arrow, polyline, curve, polygon, rectangle, triangle, circle, ellipse, arc, text box.
+  4. Erase: whole stroke, partial (point radius), object, rectangle, lasso.
+  5. Instruments: straightedge ruler, centimetre scale ruler, protractor, compass.
+  6. Graph: rule X-axis, rule Y-axis, plot point, coordinate label, projection lines, intercept mark, angle mark, parallel line, perpendicular line, gradient triangle, tangent line, normal line, trace curve.
+- Top Menu Bar (commands and panels — 6 menus + Find a tool Ctrl+K, collapsing into one Menu button on phones):
+  1. File: notebooks & pages, blank paper generator, open reference PDF/image, import/save project backup, export & true-size print.
+  2. View: page/panel layouts, reference/equations/teaching panels, fullscreen, zoom/fit, themes, layout/dock reset.
+  3. Page & Scale: X & Y scales, axes & origin, paper size & orientation, gridlines, ruled settings, plotted points list, screen calibration (100 mm), Scale Laboratory.
+  4. Equations & Solver: equation input & keypad, data table & CSV import, graph analysis, Transformation Laboratory, simultaneous solver, Y from X / X from Y, equation & interval solver, compare two equations.
+  5. Teach: presentation mode, construction & scale animations, teaching laser pointer, 12-step checklist, formula reference.
+  6. Help: Find a tool (Ctrl+K), keyboard shortcuts, user guide, install app (offline), run self-test.
+- Every new built tool or command added on later days MUST be registered in src/core/toolCatalog.ts under its matching group or top menu, and unbuilt groups remain hidden automatically.
+

@@ -37,9 +37,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       return (
         <div
           role="alert"
-          className="flex h-full w-full flex-col items-center justify-center rounded border border-[#D9534F]/40 bg-[#FEFEFC] p-6 text-center text-[#1B2A4A]"
+          className="flex h-full w-full flex-col items-center justify-center rounded border border-[#B42318]/40 bg-[#FEFEFC] p-6 text-center text-[#1B2A4A]"
         >
-          <AlertTriangle className="mb-3 h-7 w-7 text-[#D9534F]" aria-hidden="true" />
+          <AlertTriangle className="mb-3 h-7 w-7 text-[#B42318]" aria-hidden="true" />
           <h2 className="text-base font-bold">{this.props.panelName} could not be displayed</h2>
           <p className="mt-1 max-w-sm text-sm text-[#4A5A78]">
             {this.state.errorMessage} Try reloading this panel.

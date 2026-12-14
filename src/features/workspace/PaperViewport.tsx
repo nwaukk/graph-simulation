@@ -74,9 +74,16 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
     const el = containerRef.current;
     if (!el) return;
 
+    let lastW = -1;
+    let lastH = -1;
     const report = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
+        if (Math.abs(rect.width - lastW) < 0.01 && Math.abs(rect.height - lastH) < 0.01) {
+          return;
+        }
+        lastW = rect.width;
+        lastH = rect.height;
         registerPanelViewportSize(panelId, rect.width, rect.height);
       }
     };

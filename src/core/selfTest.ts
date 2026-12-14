@@ -161,11 +161,23 @@ import {
   paperMmPointToPdfPoint,
   PDF_POINTS_PER_MM,
 } from './pageExport';
-import {
-  parseAndValidateProjectBackup,
-  serializeProjectBackup,
-} from './projectBackup';
+import { parseAndValidateProjectBackup, serializeProjectBackup } from './projectBackup';
 import { createDefaultWorkspacePreferences } from './storage';
+import { computeAnchoredMenuRect } from './menuPositioning';
+import {
+  DOCK_GROUP_ORDER,
+  DOCK_TOOL_CATALOG,
+  MAX_PINNED_TOOLS,
+  TOP_MENU_COMMANDS,
+  TOP_MENU_ORDER,
+  getDockToolsByGroup,
+  getTopMenuCommands,
+  getVisibleDockGroups,
+  normalizeLastUsedByGroup,
+  normalizePinnedTools,
+  resolveActiveDockToolId,
+  searchToolAndCommandCatalog,
+} from './toolCatalog';
 
 export interface SelfTestCaseResult {
   id: string;
@@ -2584,6 +2596,250 @@ export function runSelfTests(): SelfTestSuiteResult {
       passed: pt20Ok && flipOk && svgOk && blankPaperOk,
       expected: '20mm = 56.6929pt; A4 210x297mm SVG; A3 landscape 420x297mm 1mm/10mm rulings',
       actual: `pt20=${pt20Ok && flipOk} (${mmToPdfPoints(20).toFixed(4)}pt), svg=${svgOk}, blankPaper=${blankPaperOk}`,
+    });
+  }
+
+  // 49. Day 14: 2,000-row data table scale check, synced point bounds & CSV export
+  {
+    const gen = generateTableRowsFromEquation(
+      '-100',
+      '99.9',
+      '0.1',
+      (x) => 2 * x - 1,
+      'eq-2k',
+      'row2k',
+    );
+    const rows2k = gen.ok ? gen.rows : [];
+    const synced = buildSyncedTablePlottedPoints(rows2k, [], '#0072B2', 1);
+    const nb = createDefaultNotebook('2026-12-14T00:00:00.000Z');
+    const gp = nb.pages[0];
+    if (gp.kind !== 'graph') throw new Error('Expected graph page');
+    const outsideReport = checkPointsOutsidePage(gp.config, synced);
+    const csv = exportTableToCsv(rows2k);
+    const csvLines = csv.trim().split('\n');
+    const firstRowOk =
+      gen.ok &&
+      rows2k.length === 2000 &&
+      approxEqual(rows2k[0].yNum ?? NaN, -201, 1e-6);
+    const lastRowOk =
+      gen.ok &&
+      rows2k.length === 2000 &&
+      approxEqual(rows2k[1999].xNum ?? NaN, 99.9, 1e-6) &&
+      approxEqual(rows2k[1999].yNum ?? NaN, 198.8, 1e-6);
+    const passed =
+      firstRowOk &&
+      lastRowOk &&
+      synced.length === 2000 &&
+      outsideReport.outOfBoundsCount > 1800 &&
+      csvLines.length === 2001;
+
+    cases.push({
+      id: 'day14-2000-row-table-performance-csv',
+      name: 'Day 14 2,000-row table generation, plotted-point bounds detection & CSV export',
+      passed,
+      expected: '2,000 rows (-100..99.9 step 0.1), 2,000 synced points, 2,001 CSV lines',
+      actual: `rows=${rows2k.length}, synced=${synced.length}, outside=${outsideReport.outOfBoundsCount}, csvLines=${csvLines.length}`,
+    });
+  }
+
+  // 50. Tool Menus: 6-group catalog completeness, 6-pin limit, last-used persistence & Ctrl+K search
+  {
+    const visibleGroups = getVisibleDockGroups();
+    const builtDockTools = DOCK_TOOL_CATALOG.filter((t) => t.built);
+    const groupedToolSum = DOCK_GROUP_ORDER.reduce(
+      (sum, g) => sum + getDockToolsByGroup(g).length,
+      0,
+    );
+    const builtTopCommands = TOP_MENU_COMMANDS.filter((c) => c.built);
+    const menuCommandSum = TOP_MENU_ORDER.reduce(
+      (sum, m) => sum + getTopMenuCommands(m).length,
+      0,
+    );
+
+    const sampleResolveIds = [
+      resolveActiveDockToolId({
+        activeTool: 'interact',
+        selectionMode: 'lasso',
+        penStyle: 'fountain',
+        eraserMode: 'stroke',
+        shapeType: 'rectangle',
+        activeMathsTool: 'parallel',
+        tangentShowTangent: true,
+        tangentShowNormal: false,
+      }),
+      resolveActiveDockToolId({
+        activeTool: 'pen',
+        selectionMode: 'click',
+        penStyle: 'ballpoint',
+        eraserMode: 'stroke',
+        shapeType: 'rectangle',
+        activeMathsTool: 'parallel',
+        tangentShowTangent: true,
+        tangentShowNormal: false,
+      }),
+      resolveActiveDockToolId({
+        activeTool: 'tangent',
+        selectionMode: 'click',
+        penStyle: 'fountain',
+        eraserMode: 'stroke',
+        shapeType: 'rectangle',
+        activeMathsTool: 'parallel',
+        tangentShowTangent: false,
+        tangentShowNormal: true,
+      }),
+    ];
+    const resolveOk =
+      sampleResolveIds[0] === 'select-lasso' &&
+      sampleResolveIds[1] === 'write-ballpoint' &&
+      sampleResolveIds[2] === 'graph-normal';
+
+    // Pin limit (max 6, deduplicated, rejects unbuilt/unknown IDs)
+    const normalizedPins = normalizePinnedTools([
+      'select-lasso',
+      'write-fountain',
+      'write-fountain',
+      'shape-circle',
+      'erase-lasso',
+      'inst-compass',
+      'graph-gradient',
+      'graph-tangent', // 7th valid tool -> trimmed at 6
+      'nonexistent-tool',
+    ]);
+    const pinCapOk =
+      normalizedPins.length === MAX_PINNED_TOOLS &&
+      MAX_PINNED_TOOLS === 6 &&
+      !normalizedPins.includes('nonexistent-tool') &&
+      !normalizedPins.includes('graph-tangent');
+
+    const normalizedLast = normalizeLastUsedByGroup({
+      write: 'write-highlighter',
+      erase: 'erase-lasso',
+      graph: 'invalid-tool',
+    });
+    const lastUsedOk =
+      normalizedLast.write === 'write-highlighter' &&
+      normalizedLast.erase === 'erase-lasso' &&
+      normalizedLast.graph === 'graph-point';
+
+    // Survives project backup round-trip
+    const nb = createDefaultNotebook('2026-12-14T00:00:00.000Z');
+    const prefs = createDefaultWorkspacePreferences();
+    prefs.dock.pinnedTools = normalizedPins;
+    prefs.dock.lastUsedByGroup = normalizedLast;
+    const backupJson = serializeProjectBackup({
+      notebooks: [nb],
+      activeNotebookId: nb.id,
+      preferences: prefs,
+      referenceDoc: null,
+      referenceBytes: null,
+    });
+    const restored = parseAndValidateProjectBackup(backupJson);
+    const persistOk =
+      restored.ok &&
+      restored.value.preferences.dock.pinnedTools.length === 6 &&
+      restored.value.preferences.dock.pinnedTools[0] === 'select-lasso' &&
+      restored.value.preferences.dock.lastUsedByGroup.write === 'write-highlighter';
+
+    const searchProtractor = searchToolAndCommandCatalog('protractor');
+    const searchSimultaneous = searchToolAndCommandCatalog('simultaneous');
+    const searchOk =
+      searchProtractor.some(
+        (r) => r.kind === 'dock-tool' && r.entry.id === 'inst-protractor',
+      ) &&
+      searchSimultaneous.some(
+        (r) => r.kind === 'menu-command' && r.entry.id === 'cmd-solver-simultaneous',
+      );
+
+    const passed =
+      visibleGroups.length === 6 &&
+      groupedToolSum === builtDockTools.length &&
+      menuCommandSum === builtTopCommands.length &&
+      resolveOk &&
+      pinCapOk &&
+      lastUsedOk &&
+      persistOk &&
+      searchOk;
+
+    cases.push({
+      id: 'tool-menus-grouping-pins-search',
+      name: 'Tool grouping covers every built tool & command, enforces 6 pinned favourites, persists last-used & searches cleanly',
+      passed,
+      expected: `6 groups (${builtDockTools.length} tools), 6 top menus (${builtTopCommands.length} commands), max 6 pins, backup persistence, search`,
+      actual: `groups=${visibleGroups.length} (${groupedToolSum}/${builtDockTools.length}), menus=${menuCommandSum}/${builtTopCommands.length}, pins=${normalizedPins.length}, persist=${persistOk}, search=${searchOk}`,
+    });
+  }
+
+  // 51. Tool Menus: Popover & bottom-sheet positioning at 360px and 1366px across all edges & floating corners
+  {
+    const viewports = [
+      { width: 360, height: 640 },
+      { width: 1366, height: 768 },
+    ];
+    const edgeMargin = 8;
+
+    const fitsStrictlyInside = (
+      box: { left: number; top: number; width: number; maxHeight: number },
+      vp: { width: number; height: number },
+    ) =>
+      box.left >= edgeMargin &&
+      box.top >= edgeMargin &&
+      box.left + box.width <= vp.width - edgeMargin &&
+      box.top + box.maxHeight <= vp.height - edgeMargin &&
+      box.width >= 160 &&
+      box.maxHeight >= 140;
+
+    let allPopoversInside = true;
+
+    for (const vp of viewports) {
+      const scenarios: Array<{
+        pos: 'left' | 'right' | 'top' | 'bottom' | 'floating';
+        anchor: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+      }> = [
+        { pos: 'left', anchor: { left: 4, top: 140, right: 56, bottom: 184, width: 52, height: 44 } },
+        { pos: 'right', anchor: { left: vp.width - 56, top: 140, right: vp.width - 4, bottom: 184, width: 52, height: 44 } },
+        { pos: 'top', anchor: { left: Math.round(vp.width / 2) - 24, top: 60, right: Math.round(vp.width / 2) + 24, bottom: 104, width: 48, height: 44 } },
+        { pos: 'bottom', anchor: { left: Math.round(vp.width / 2) - 24, top: vp.height - 52, right: Math.round(vp.width / 2) + 24, bottom: vp.height - 8, width: 48, height: 44 } },
+        // Floating near all 4 corners
+        { pos: 'floating', anchor: { left: 10, top: 68, right: 62, bottom: 112, width: 52, height: 44 } },
+        { pos: 'floating', anchor: { left: vp.width - 62, top: 68, right: vp.width - 10, bottom: 112, width: 52, height: 44 } },
+        { pos: 'floating', anchor: { left: 10, top: vp.height - 56, right: 62, bottom: vp.height - 12, width: 52, height: 44 } },
+        { pos: 'floating', anchor: { left: vp.width - 62, top: vp.height - 56, right: vp.width - 10, bottom: vp.height - 12, width: 52, height: 44 } },
+      ];
+
+      for (const sc of scenarios) {
+        const box = computeAnchoredMenuRect({
+          anchorRect: sc.anchor,
+          menuSize: { width: 304, height: 420 },
+          viewport: vp,
+          dockPosition: sc.pos,
+          forcePopover: true,
+          edgeMarginPx: edgeMargin,
+        });
+        if (box.mode !== 'popover' || !fitsStrictlyInside(box, vp)) {
+          allPopoversInside = false;
+        }
+      }
+    }
+
+    // Also verify phone breakpoint produces full-width bottom sheet <= 360px
+    const phoneSheet = computeAnchoredMenuRect({
+      anchorRect: { left: 16, top: 580, right: 64, bottom: 624, width: 48, height: 44 },
+      menuSize: { width: 304, height: 400 },
+      viewport: { width: 360, height: 640 },
+      dockPosition: 'bottom',
+      phoneBreakpointPx: 640,
+    });
+    const phoneSheetOk =
+      phoneSheet.mode === 'bottom-sheet' &&
+      phoneSheet.width === 360 &&
+      phoneSheet.maxHeight <= 640 - edgeMargin * 2;
+
+    cases.push({
+      id: 'tool-menus-viewport-positioning',
+      name: 'Tool & top menus never clip at 360 px or 1366 px across left, right, top, bottom & all 4 floating corners',
+      passed: allPopoversInside && phoneSheetOk,
+      expected: 'All 16 edge/corner scenarios stay inside viewport margins; phone (<640px) opens bottom sheet',
+      actual: `allInside=${allPopoversInside}, phoneSheet=${phoneSheetOk} (${phoneSheet.mode}, w=${phoneSheet.width}, maxH=${phoneSheet.maxHeight})`,
     });
   }
 

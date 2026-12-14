@@ -273,7 +273,7 @@ export function RuledPageView({ page }: RuledPageViewProps) {
                 e.currentTarget.blur();
               }
             }}
-            className="min-w-0 flex-1 border-b border-transparent bg-transparent py-0.5 font-bold focus:outline-none"
+            className="min-w-0 flex-1 border-b border-transparent bg-transparent py-0.5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-accent)]"
             style={{
               color: palette.inkColor,
               fontSize: `${titleFontSizePx}px`,
@@ -303,7 +303,7 @@ export function RuledPageView({ page }: RuledPageViewProps) {
                 e.currentTarget.blur();
               }
             }}
-            className="w-[26%] max-w-[160px] border-b border-transparent bg-transparent py-0.5 text-right tabular-nums focus:outline-none"
+            className="w-[26%] max-w-[160px] border-b border-transparent bg-transparent py-0.5 text-right tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-accent)]"
             style={{
               color: palette.inkColor,
               fontSize: `${dateFontSizePx}px`,

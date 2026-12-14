@@ -386,7 +386,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
       const hx = mmToScreen({ xMm: config.gridOffsetXmm, yMm: Math.max(5, config.gridOffsetYmm - 4) }, view);
       ctx.save();
       ctx.fillStyle = palette.textPrimary;
-      ctx.font = `600 ${headerFontPx}px "Nunito Sans", "Segoe UI", sans-serif`;
+      ctx.font = `600 ${headerFontPx}px "Atkinson Hyperlegible", system-ui, -apple-system, sans-serif`;
       ctx.fillText(config.scaleHeaderText.trim(), hx.xPx * dpr, hx.yPx * dpr);
       ctx.restore();
     }
@@ -430,7 +430,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
           cssWidth={cssWidth}
           cssHeight={cssHeight}
           palette={palette}
-          onCursorGraphChange={setCursorGraphPt}
+          onCursorGraphChange={activeTool === 'point' ? setCursorGraphPt : undefined}
         />
       )}
 
@@ -685,11 +685,11 @@ export function GraphPageView({ page }: GraphPageViewProps) {
             className="flex flex-wrap items-center gap-2 rounded border px-2.5 py-1 text-[11px] shadow-xs"
             style={{
               backgroundColor: `${palette.surfaceBg}F5`,
-              borderColor: '#D9534F',
+              borderColor: '#B42318',
               color: palette.textPrimary,
             }}
           >
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#D9534F]" aria-hidden="true" />
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#B42318]" aria-hidden="true" />
             <span className="font-medium tabular-nums">
               {outOfBounds.outOfBoundsCount} point{outOfBounds.outOfBoundsCount === 1 ? ' falls' : 's fall'} outside the visible grid
             </span>
@@ -714,7 +714,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
         <aside
           aria-label="Teaching animation step"
           onPointerDown={(e) => e.stopPropagation()}
-          className={`absolute bottom-2.5 left-2.5 z-20 max-w-[330px] rounded border p-2.5 shadow-sm ${
+          className={`absolute bottom-2.5 left-2.5 z-20 max-w-[min(330px,calc(100%-20px))] rounded border p-2.5 shadow-sm ${
             presentationMode ? 'text-sm' : 'text-xs'
           }`}
           style={{
@@ -863,7 +863,9 @@ export function GraphPageView({ page }: GraphPageViewProps) {
         <aside
           aria-label="Graph legend"
           onPointerDown={(e) => e.stopPropagation()}
-          className={`absolute bottom-2.5 right-2.5 z-20 max-w-[280px] rounded border px-2.5 py-2 shadow-xs ${
+          className={`absolute ${
+            animState.active && cssWidth < 620 ? 'top-14 right-2.5' : 'bottom-2.5 right-2.5'
+          } z-20 max-w-[min(280px,calc(100%-20px))] rounded border px-2.5 py-2 shadow-xs ${
             presentationMode ? 'text-sm' : 'text-xs'
           }`}
           style={{

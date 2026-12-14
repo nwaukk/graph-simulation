@@ -338,7 +338,11 @@ export function ScaleLabDialog() {
 
   // Reset transient notices (or apply prefilled data bounds) when opened
   useEffect(() => {
-    if (activeModal === 'scale-lab' && graphPage && graphPage.kind === 'graph') {
+    if (activeModal !== 'scale-lab') {
+      setPointsNotice((prev) => (prev === null ? prev : null));
+      return;
+    }
+    if (graphPage && graphPage.kind === 'graph') {
       if (scaleLabPrefillRange) {
         setXMinDraft(formatCleanNumber(scaleLabPrefillRange.xMin));
         setXMaxDraft(formatCleanNumber(scaleLabPrefillRange.xMax));
@@ -347,8 +351,6 @@ export function ScaleLabDialog() {
         setPointsNotice('Loaded range from your out-of-bounds data points.');
         setCompareCustomized(false);
         clearScaleLabPrefillRange();
-      } else {
-        setPointsNotice(null);
       }
       setCustomWidthDraft(formatCleanNumber(graphPage.config.pageWidthMm));
       setCustomHeightDraft(formatCleanNumber(graphPage.config.pageHeightMm));

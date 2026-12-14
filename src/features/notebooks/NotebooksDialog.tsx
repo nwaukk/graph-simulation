@@ -61,7 +61,8 @@ export function NotebooksDialog() {
 
   const palette = resolveThemePalette(appearance);
 
-  const [tab, setTab] = useState<DialogTab>('notebooks');
+  const tab = useAppStore((s) => s.notebooksDialogTab);
+  const setTab = useAppStore((s) => s.setNotebooksDialogTab);
   const [newTitle, setNewTitle] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -523,7 +524,7 @@ export function NotebooksDialog() {
                                         setConfirmDeleteNbId(null);
                                         void deleteNotebookById(item.id);
                                       }}
-                                      className="min-h-[32px] rounded bg-[#D9534F] px-2.5 text-xs font-bold text-white"
+                                      className="min-h-[32px] rounded bg-[#B42318] px-2.5 text-xs font-bold text-white"
                                     >
                                       Confirm
                                     </button>
@@ -780,7 +781,7 @@ export function NotebooksDialog() {
                       className="mt-2 inline-flex min-h-[44px] items-center gap-1.5 rounded border px-3 text-xs font-bold"
                       style={{
                         backgroundColor: palette.surfaceBg,
-                        borderColor: '#D9534F',
+                        borderColor: '#B42318',
                         color: '#B42318',
                       }}
                     >
@@ -788,7 +789,7 @@ export function NotebooksDialog() {
                       Clear all app data…
                     </button>
                   ) : (
-                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-[#D9534F]/50 bg-[#D9534F]/10 p-2 text-xs">
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-[#B42318]/50 bg-[#D9534F]/10 p-2 text-xs">
                       <span className="font-bold text-[#B42318]">
                         Erase all notebooks and PDFs from this browser?
                       </span>
@@ -796,7 +797,7 @@ export function NotebooksDialog() {
                         type="button"
                         disabled={busy}
                         onClick={() => void handleClearApp()}
-                        className="min-h-[36px] rounded bg-[#D9534F] px-3 text-xs font-bold text-white"
+                        className="min-h-[36px] rounded bg-[#B42318] px-3 text-xs font-bold text-white"
                       >
                         Confirm clear everything
                       </button>

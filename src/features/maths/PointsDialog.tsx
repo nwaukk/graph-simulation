@@ -298,7 +298,7 @@ export function PointsDialog() {
                   <button
                     type="button"
                     onClick={() => setConfirmClearAll(true)}
-                    className="min-h-[36px] rounded border px-2.5 text-xs font-bold text-[#D9534F]"
+                    className="min-h-[36px] rounded border px-2.5 text-xs font-bold text-[#B42318]"
                     style={{ borderColor: palette.borderColor }}
                   >
                     Clear all
@@ -311,7 +311,7 @@ export function PointsDialog() {
                         clearPlottedPoints(graphPage.id);
                         setConfirmClearAll(false);
                       }}
-                      className="min-h-[36px] rounded bg-[#D9534F] px-2.5 text-xs font-bold text-white"
+                      className="min-h-[36px] rounded bg-[#B42318] px-2.5 text-xs font-bold text-white"
                     >
                       Confirm clear all
                     </button>
@@ -550,7 +550,7 @@ function PointRow({
               }}
               aria-label={`Delete point ${point.label || ''}`}
               title="Delete point"
-              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded border text-[#D9534F] hover:opacity-80"
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded border text-[#B42318] hover:opacity-80"
               style={{
                 backgroundColor: palette.surfaceBg,
                 borderColor: palette.borderColor,
@@ -566,7 +566,7 @@ function PointRow({
                   e.stopPropagation();
                   onConfirmDelete();
                 }}
-                className="min-h-[36px] rounded bg-[#D9534F] px-2 text-xs font-bold text-white"
+                className="min-h-[36px] rounded bg-[#B42318] px-2 text-xs font-bold text-white"
               >
                 Delete
               </button>

@@ -1763,7 +1763,7 @@ export function PageWorkspaceOverlay({
             }}
             onBlur={() => commitTextEdit(true)}
             aria-label="Edit text box content"
-            className="resize rounded border-2 p-1.5 font-semibold shadow-md focus:outline-none"
+            className="resize rounded border-2 p-1.5 font-semibold shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-accent)]"
             style={{
               width: editEditorStyle.width,
               minHeight: editEditorStyle.height,

@@ -5,10 +5,16 @@ import {
   type WorkspacePreferences,
 } from './storage';
 import {
+  DOCK_GROUP_ORDER,
+  normalizeLastUsedByGroup,
+  normalizePinnedTools,
+} from './toolCatalog';
+import {
   SCHEMA_VERSION,
   type Notebook,
   type ReferenceDocumentRecord,
 } from './types';
+import type { DockToolGroupId } from './workspace';
 
 export const PROJECT_BACKUP_FORMAT = 'graphbook-pro-project';
 export const PROJECT_BACKUP_VERSION = 1;
@@ -213,8 +219,12 @@ export function parseAndValidateProjectBackup(jsonText: string): ParseProjectBac
               ...(savedPrefs.dock?.floatingPos ?? {}),
             },
             hiddenGroups: Array.isArray(savedPrefs.dock?.hiddenGroups)
-              ? savedPrefs.dock.hiddenGroups
+              ? savedPrefs.dock.hiddenGroups.filter((g): g is DockToolGroupId =>
+                  DOCK_GROUP_ORDER.includes(g as DockToolGroupId),
+                )
               : defaultPrefs.dock.hiddenGroups,
+            pinnedTools: normalizePinnedTools(savedPrefs.dock?.pinnedTools),
+            lastUsedByGroup: normalizeLastUsedByGroup(savedPrefs.dock?.lastUsedByGroup),
           },
           appearance: {
             ...defaultPrefs.appearance,

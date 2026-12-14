@@ -273,7 +273,7 @@ export function GridSettingsPanel() {
                   resetGraphGridSettings(graphPage.id);
                   setConfirmReset(false);
                 }}
-                className="min-h-[44px] flex-1 rounded bg-[#D9534F] px-3 py-1.5 text-xs font-bold text-white"
+                className="min-h-[44px] flex-1 rounded bg-[#B42318] px-3 py-1.5 text-xs font-bold text-white"
               >
                 Confirm reset
               </button>

@@ -80,16 +80,62 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
     return null;
   }, [plottedPoints, selectedPointId, selectedTableRowId]);
 
+  const tableContainerRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
   const csvInputRef = useRef<HTMLInputElement | null>(null);
+  const [tableScrollTop, setTableScrollTop] = useState(0);
+
+  const ROW_HEIGHT_PX = 40;
+  const TABLE_VIEWPORT_PX = 360;
+  const VIRTUALISE_THRESHOLD = 60;
+  const isVirtualised = dataTable.rows.length > VIRTUALISE_THRESHOLD;
+
+  const { startRowIdx, endRowIdx, topSpacerPx, bottomSpacerPx } = useMemo(() => {
+    const total = dataTable.rows.length;
+    if (!isVirtualised) {
+      return { startRowIdx: 0, endRowIdx: total, topSpacerPx: 0, bottomSpacerPx: 0 };
+    }
+    const overscan = 8;
+    const rawStart = Math.floor(tableScrollTop / ROW_HEIGHT_PX) - overscan;
+    const visibleRowsCount = Math.ceil(TABLE_VIEWPORT_PX / ROW_HEIGHT_PX) + overscan * 2;
+    const start = Math.max(0, rawStart);
+    const end = Math.min(total, start + visibleRowsCount);
+    return {
+      startRowIdx: start,
+      endRowIdx: end,
+      topSpacerPx: start * ROW_HEIGHT_PX,
+      bottomSpacerPx: Math.max(0, (total - end) * ROW_HEIGHT_PX),
+    };
+  }, [dataTable.rows.length, isVirtualised, tableScrollTop]);
+
+  const visibleTableRows = useMemo(
+    () => (isVirtualised ? dataTable.rows.slice(startRowIdx, endRowIdx) : dataTable.rows),
+    [dataTable.rows, endRowIdx, isVirtualised, startRowIdx],
+  );
 
   useEffect(() => {
     if (!activeSelectedRowId) return;
+    if (isVirtualised) {
+      const idx = dataTable.rows.findIndex((r) => r.id === activeSelectedRowId);
+      const container = tableContainerRef.current;
+      if (idx >= 0 && container) {
+        const rowTop = idx * ROW_HEIGHT_PX;
+        const rowBottom = rowTop + ROW_HEIGHT_PX;
+        const viewTop = container.scrollTop;
+        const viewBottom = viewTop + container.clientHeight - 36;
+        if (rowTop < viewTop) {
+          container.scrollTop = rowTop;
+        } else if (rowBottom > viewBottom) {
+          container.scrollTop = Math.max(0, rowBottom - container.clientHeight + 36);
+        }
+      }
+      return;
+    }
     const tr = rowRefs.current[activeSelectedRowId];
     if (tr) {
       tr.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-  }, [activeSelectedRowId]);
+  }, [activeSelectedRowId, dataTable.rows, isVirtualised]);
 
   const effectiveGenEqId =
     dataTable.genEquationId && equations.some((eq) => eq.id === dataTable.genEquationId)
@@ -691,7 +737,7 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
             <button
               type="button"
               onClick={handleClearTable}
-              className="min-h-[38px] rounded bg-[#D9534F] px-2.5 text-xs font-bold text-white"
+              className="min-h-[38px] rounded bg-[#B42318] px-2.5 text-xs font-bold text-white"
             >
               Confirm clear
             </button>
@@ -799,8 +845,14 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
         </p>
       )}
 
-      {/* Editable Table */}
+      {/* Editable Table (virtualised cleanly when > 60 rows so 2,000 rows scroll at 60 fps) */}
       <div
+        ref={tableContainerRef}
+        onScroll={(e) => {
+          if (isVirtualised) {
+            setTableScrollTop(e.currentTarget.scrollTop);
+          }
+        }}
         className="max-h-[360px] overflow-auto rounded border"
         style={{
           backgroundColor: palette.surfaceBg,
@@ -832,18 +884,26 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
               </tr>
             </thead>
             <tbody>
-              {dataTable.rows.map((row) => {
+              {topSpacerPx > 0 && (
+                <tr aria-hidden="true" style={{ height: `${topSpacerPx}px` }}>
+                  <td colSpan={6} className="p-0" />
+                </tr>
+              )}
+              {visibleTableRows.map((row) => {
                 const isSelected = activeSelectedRowId === row.id;
                 const isUndefined = row.yNum === null || /^undefined$/i.test(row.y.trim());
                 return (
                   <tr
                     key={row.id}
                     ref={(el) => {
-                      rowRefs.current[row.id] = el;
+                      if (!isVirtualised) {
+                        rowRefs.current[row.id] = el;
+                      }
                     }}
                     onClick={() => selectTableRow(graphPage.id, row.id)}
                     className="cursor-pointer border-b transition-colors"
                     style={{
+                      height: isVirtualised ? `${ROW_HEIGHT_PX}px` : undefined,
                       borderColor: palette.borderColor,
                       backgroundColor: isSelected ? `${palette.accent}18` : 'transparent',
                     }}
@@ -991,6 +1051,11 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
                   </tr>
                 );
               })}
+              {bottomSpacerPx > 0 && (
+                <tr aria-hidden="true" style={{ height: `${bottomSpacerPx}px` }}>
+                  <td colSpan={6} className="p-0" />
+                </tr>
+              )}
             </tbody>
           </table>
         )}

@@ -117,6 +117,7 @@ import {
   type DataTableState,
   type EquationLineStyle,
   type EquationObject,
+  type EraserMode,
   type GraphPage,
   type GridSettings,
   type InequalityShadeMode,
@@ -143,6 +144,12 @@ import {
 import type { PdfLoadErrorInfo } from '../core/pdfErrorMessages';
 import { normalizePdfRotation } from '../core/pdfCoordinates';
 import {
+  MAX_PINNED_TOOLS,
+  findDockToolById,
+  normalizePinnedTools,
+  resolveActiveDockToolId,
+} from '../core/toolCatalog';
+import {
   createDefaultDockConfig,
   createDefaultWorkspaceLayout,
   type ActiveTool,
@@ -164,6 +171,9 @@ import {
 import { buildTransformedEquationText } from '../core/transformations';
 
 export type TeachingStudioTab = 'animate' | 'presentation' | 'checklist' | 'formulas';
+export type SolverTab = 'simultaneous' | 'values' | 'equations' | 'compare';
+export type NotebooksDialogTab = 'notebooks' | 'backup';
+export type UserGuideFocus = 'top' | 'shortcuts';
 
 export interface TeachingState {
   studioOpen: boolean;
@@ -251,7 +261,8 @@ export type ActivePanel =
   | 'notebooks'
   | 'export-print'
   | 'blank-paper'
-  | 'self-test';
+  | 'self-test'
+  | 'user-guide';
 
 export type PanelId = 'graph' | 'writing';
 
@@ -382,6 +393,11 @@ interface AppState {
 
   activeModal: ActivePanel;
   selfTestResult: SelfTestSuiteResult | null;
+  openMenuId: string | null;
+  findToolOpen: boolean;
+  activeSolverTab: SolverTab;
+  notebooksDialogTab: NotebooksDialogTab;
+  userGuideFocus: UserGuideFocus;
 
   initialize: () => Promise<void>;
   retryLoad: () => Promise<void>;
@@ -397,6 +413,13 @@ interface AppState {
   toggleRulerVisible: () => void;
   setRulerOrientation: (orientation: 'horizontal' | 'vertical') => void;
   setActiveModal: (panel: ActivePanel) => void;
+  openUserGuide: (focus?: UserGuideFocus) => void;
+  setOpenMenuId: (menuId: string | null) => void;
+  setFindToolOpen: (open: boolean) => void;
+  setActiveSolverTab: (tab: SolverTab) => void;
+  setNotebooksDialogTab: (tab: NotebooksDialogTab) => void;
+  activateDockTool: (toolId: string) => void;
+  togglePinnedTool: (toolId: string) => void;
   setCalibratedPxPerMm: (nextPxPerMm: number) => void;
 
   // Panel & Layout actions
@@ -913,6 +936,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     activeModal: 'none',
     selfTestResult: null,
+    openMenuId: null,
+    findToolOpen: false,
+    activeSolverTab: 'simultaneous',
+    notebooksDialogTab: 'notebooks',
+    userGuideFocus: 'top',
 
     initialize: async () => {
       set({ loading: true, loadError: null });
@@ -1030,10 +1058,35 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setActivePageKind: (kind) => set({ activePageKind: kind }),
     setActiveTool: (tool) =>
-      set((state) => ({
-        activeTool: tool,
-        editingTextId: tool === 'interact' ? state.editingTextId : null,
-      })),
+      set((state) => {
+        const nextResolvedId = resolveActiveDockToolId({
+          activeTool: tool,
+          selectionMode: state.selectionMode,
+          penStyle: state.inkSettings.penStyle,
+          eraserMode: state.inkSettings.eraserMode,
+          shapeType: state.shapeSettings.shapeType,
+          activeMathsTool: state.activeMathsTool,
+          tangentShowTangent: state.tangentToolState.showTangent,
+          tangentShowNormal: state.tangentToolState.showNormal,
+        });
+        const entry = findDockToolById(nextResolvedId);
+        let nextDock = state.dock;
+        if (entry && state.dock.lastUsedByGroup[entry.group] !== entry.id) {
+          nextDock = {
+            ...state.dock,
+            lastUsedByGroup: {
+              ...state.dock.lastUsedByGroup,
+              [entry.group]: entry.id,
+            },
+          };
+          persistPrefs({ ...state, dock: nextDock });
+        }
+        return {
+          activeTool: tool,
+          editingTextId: tool === 'interact' ? state.editingTextId : null,
+          dock: nextDock,
+        };
+      }),
     setSpacePanActive: (active) => set({ spacePanActive: active }),
     setPointSnapEnabled: (enabled) => set({ pointSnapEnabled: enabled }),
     setSelectedPointId: (pointId) => {
@@ -1060,13 +1113,177 @@ export const useAppStore = create<AppState>((set, get) => {
     setActiveModal: (panel) => {
       if (panel === 'self-test') {
         const result = runSelfTests();
-        set({ activeModal: panel, selfTestResult: result });
+        set({ activeModal: panel, selfTestResult: result, openMenuId: null });
         return;
       }
       if (panel === 'notebooks') {
         void get().refreshNotebookSummaries();
       }
-      set({ activeModal: panel });
+      set({ activeModal: panel, openMenuId: null });
+    },
+
+    openUserGuide: (focus = 'top') =>
+      set({
+        userGuideFocus: focus,
+        activeModal: 'user-guide',
+        openMenuId: null,
+      }),
+
+    setOpenMenuId: (menuId) => set({ openMenuId: menuId }),
+    setFindToolOpen: (open) => set({ findToolOpen: open, openMenuId: null }),
+    setActiveSolverTab: (tab) => set({ activeSolverTab: tab }),
+    setNotebooksDialogTab: (tab) => set({ notebooksDialogTab: tab }),
+
+    activateDockTool: (toolId) => {
+      const entry = findDockToolById(toolId);
+      if (!entry) return;
+      const state = get();
+
+      // Always record as last-used tool in its group and persist across reloads
+      if (state.dock.lastUsedByGroup[entry.group] !== entry.id) {
+        const nextDock: DockConfig = {
+          ...state.dock,
+          lastUsedByGroup: {
+            ...state.dock.lastUsedByGroup,
+            [entry.group]: entry.id,
+          },
+        };
+        set({ dock: nextDock, openMenuId: null });
+        persistPrefs({ ...state, dock: nextDock });
+      } else if (state.openMenuId !== null) {
+        set({ openMenuId: null });
+      }
+
+      switch (entry.id) {
+        case 'select-click':
+          state.setSelectionMode('click');
+          state.setActiveTool('interact');
+          return;
+        case 'select-rectangle':
+          state.setSelectionMode('rectangle');
+          state.setActiveTool('interact');
+          return;
+        case 'select-lasso':
+          state.setSelectionMode('lasso');
+          state.setActiveTool('interact');
+          return;
+        case 'select-hand':
+          state.setActiveTool('hand');
+          return;
+
+        case 'write-fountain':
+          state.updateInkSettings({ penStyle: 'fountain' });
+          state.setActiveTool('pen');
+          return;
+        case 'write-ballpoint':
+          state.updateInkSettings({ penStyle: 'ballpoint' });
+          state.setActiveTool('pen');
+          return;
+        case 'write-highlighter':
+          state.setActiveTool('highlighter');
+          return;
+
+        case 'shape-line':
+          state.updateShapeSettings({ shapeType: 'line' });
+          state.setActiveTool('line');
+          return;
+        case 'shape-arrow':
+        case 'shape-double-arrow':
+        case 'shape-polyline':
+        case 'shape-curve':
+        case 'shape-polygon':
+        case 'shape-rectangle':
+        case 'shape-triangle':
+        case 'shape-circle':
+        case 'shape-ellipse':
+        case 'shape-arc': {
+          const shapeType = entry.id.slice('shape-'.length) as ShapeKind;
+          state.updateShapeSettings({ shapeType });
+          state.setActiveTool('shape');
+          return;
+        }
+        case 'shape-text':
+          state.setActiveTool('text');
+          return;
+
+        case 'erase-stroke':
+        case 'erase-point':
+        case 'erase-object':
+        case 'erase-rectangle':
+        case 'erase-lasso': {
+          const eraserMode = entry.id.slice('erase-'.length) as EraserMode;
+          state.updateInkSettings({ eraserMode });
+          state.setActiveTool('eraser');
+          return;
+        }
+
+        case 'inst-ruler':
+          state.toggleInstrument('ruler');
+          return;
+        case 'inst-cm-ruler':
+          state.toggleRulerVisible();
+          return;
+        case 'inst-protractor':
+          state.toggleInstrument('protractor');
+          return;
+        case 'inst-compass':
+          state.toggleInstrument('compass');
+          return;
+
+        case 'graph-rule-x-axis':
+        case 'graph-rule-y-axis':
+        case 'graph-parallel':
+        case 'graph-perpendicular':
+        case 'graph-projection':
+        case 'graph-coordinate-label':
+        case 'graph-intercept-mark':
+        case 'graph-angle-mark': {
+          const mathsTool = entry.id.slice('graph-'.length) as MathsToolKind;
+          state.setActiveMathsTool(mathsTool);
+          state.setActiveTool('maths-tool');
+          return;
+        }
+        case 'graph-point':
+          state.setActiveTool('point');
+          return;
+        case 'graph-gradient':
+          state.setActiveTool('gradient');
+          return;
+        case 'graph-tangent':
+          state.setTangentToolState({ showTangent: true, showNormal: false });
+          state.setActiveTool('tangent');
+          return;
+        case 'graph-normal':
+          state.setTangentToolState({ showTangent: false, showNormal: true });
+          state.setActiveTool('tangent');
+          return;
+        case 'graph-trace':
+          state.setActiveTool('trace');
+          return;
+      }
+    },
+
+    togglePinnedTool: (toolId) => {
+      const entry = findDockToolById(toolId);
+      if (!entry) return;
+      set((state) => {
+        const current = normalizePinnedTools(state.dock.pinnedTools);
+        const exists = current.includes(entry.id);
+        let nextPinned: string[];
+        if (exists) {
+          nextPinned = current.filter((id) => id !== entry.id);
+        } else if (current.length >= MAX_PINNED_TOOLS) {
+          return state;
+        } else {
+          nextPinned = [...current, entry.id];
+        }
+        const nextDock: DockConfig = {
+          ...state.dock,
+          pinnedTools: nextPinned,
+        };
+        persistPrefs({ ...state, dock: nextDock });
+        return { dock: nextDock };
+      });
     },
 
     setCalibratedPxPerMm: (nextPxPerMm) => {
@@ -1320,6 +1537,17 @@ export const useAppStore = create<AppState>((set, get) => {
         initialOrUpdatedView = fitView;
       }
 
+      const sizeUnchanged =
+        Math.abs(prevSize.width - width) < 0.01 &&
+        Math.abs(prevSize.height - height) < 0.01;
+      if (
+        sizeUnchanged &&
+        Math.abs(fitView.zoom - prevFitZoom) < 1e-6 &&
+        initialOrUpdatedView === currentView
+      ) {
+        return;
+      }
+
       set({
         panelSizesPx: {
           ...state.panelSizesPx,
@@ -1524,6 +1752,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setDockFloatingPos: (pos) => {
       set((state) => {
+        if (state.dock.floatingPos.x === pos.x && state.dock.floatingPos.y === pos.y) {
+          return state;
+        }
         const nextDock: DockConfig = { ...state.dock, floatingPos: pos };
         persistPrefs({ ...state, dock: nextDock });
         return { dock: nextDock };
@@ -1544,7 +1775,12 @@ export const useAppStore = create<AppState>((set, get) => {
 
     resetDockPosition: () => {
       set((state) => {
-        const nextDock = createDefaultDockConfig();
+        const defaults = createDefaultDockConfig();
+        const nextDock: DockConfig = {
+          ...defaults,
+          pinnedTools: state.dock.pinnedTools,
+          lastUsedByGroup: state.dock.lastUsedByGroup,
+        };
         persistPrefs({ ...state, dock: nextDock });
         return { dock: nextDock };
       });
@@ -2622,7 +2858,12 @@ export const useAppStore = create<AppState>((set, get) => {
       })),
     setDataDrawerMode: (mode) => set({ dataDrawerMode: mode }),
     setDataDrawerCollapsed: (collapsed) => set({ dataDrawerCollapsed: collapsed }),
-    setDataDrawerFloatingPos: (pos) => set({ dataDrawerFloatingPos: pos }),
+    setDataDrawerFloatingPos: (pos) =>
+      set((state) =>
+        state.dataDrawerFloatingPos.x === pos.x && state.dataDrawerFloatingPos.y === pos.y
+          ? state
+          : { dataDrawerFloatingPos: pos },
+      ),
 
     openScaleLabWithRange: (range) =>
       set({
@@ -2940,7 +3181,11 @@ export const useAppStore = create<AppState>((set, get) => {
     setSolverOverlay: (overlay) => set({ solverOverlay: overlay }),
 
     clearSolverOverlay: () =>
-      set({ solverOverlay: { points: [], horizontalTargetY: null } }),
+      set((state) =>
+        state.solverOverlay.points.length === 0 && state.solverOverlay.horizontalTargetY === null
+          ? state
+          : { solverOverlay: { points: [], horizontalTargetY: null } },
+      ),
 
     plotExpressionsFromSolver: (pageId, expressions) => {
       const gp = getGraphPage(get().notebook, pageId);

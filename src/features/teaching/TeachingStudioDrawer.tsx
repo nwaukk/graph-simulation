@@ -106,7 +106,7 @@ export function TeachingStudioDrawer({
   return (
     <aside
       aria-label="Teaching studio"
-      className="fixed right-2 top-16 bottom-2 z-40 flex w-[calc(100vw-16px)] max-w-[390px] flex-col overflow-hidden rounded border shadow-[0_12px_32px_rgba(15,23,42,0.22)] sm:static sm:right-auto sm:top-auto sm:bottom-auto sm:z-20 sm:h-full sm:w-[375px] sm:shrink-0 sm:rounded-none sm:border-y-0 sm:border-r-0 sm:border-l sm:shadow-none"
+      className="fixed right-2 top-16 bottom-2 z-40 flex w-[calc(100vw-16px)] max-w-[390px] flex-col overflow-hidden rounded border shadow-[0_12px_32px_rgba(15,23,42,0.22)] lg:static lg:right-auto lg:top-auto lg:bottom-auto lg:z-20 lg:h-full lg:w-[375px] lg:shrink-0 lg:rounded-none lg:border-y-0 lg:border-r-0 lg:border-l lg:shadow-none"
       style={{
         backgroundColor: palette.surfaceBg,
         borderColor: palette.borderColor,

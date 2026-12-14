@@ -12,9 +12,15 @@ import {
   type ReferenceDocumentRecord,
 } from './types';
 import {
+  DOCK_GROUP_ORDER,
+  normalizeLastUsedByGroup,
+  normalizePinnedTools,
+} from './toolCatalog';
+import {
   createDefaultDockConfig,
   createDefaultWorkspaceLayout,
   type DockConfig,
+  type DockToolGroupId,
   type WorkspaceLayoutConfig,
 } from './workspace';
 
@@ -310,8 +316,12 @@ export async function loadWorkspacePreferences(): Promise<WorkspacePreferences> 
           ...(saved.dock?.floatingPos ?? {}),
         },
         hiddenGroups: Array.isArray(saved.dock?.hiddenGroups)
-          ? saved.dock.hiddenGroups
+          ? saved.dock.hiddenGroups.filter((g): g is DockToolGroupId =>
+              DOCK_GROUP_ORDER.includes(g as DockToolGroupId),
+            )
           : defaults.dock.hiddenGroups,
+        pinnedTools: normalizePinnedTools(saved.dock?.pinnedTools),
+        lastUsedByGroup: normalizeLastUsedByGroup(saved.dock?.lastUsedByGroup),
       },
       appearance: {
         ...defaults.appearance,

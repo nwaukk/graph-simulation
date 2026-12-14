@@ -270,6 +270,16 @@ export function ReferenceWorkspacePanel({
   const [dragOver, setDragOver] = useState(false);
   const [confirmClearPage, setConfirmClearPage] = useState(false);
   const [loadingDoc, setLoadingDoc] = useState(false);
+  const [textLayerVersion, setTextLayerVersion] = useState(0);
+
+  const refId = referenceDoc?.id ?? null;
+  const refSourceKind = referenceDoc?.sourceKind ?? null;
+  const refCurrentPage = referenceDoc?.currentPage ?? 1;
+  const refZoom = referenceDoc?.zoom ?? 1;
+  const refFitMode = referenceDoc?.fitMode ?? 'fit-page';
+  const refUserRotation = referenceDoc?.userRotation ?? 0;
+  const refImageWidthPx = referenceDoc?.imageWidthPx ?? 800;
+  const refImageHeightPx = referenceDoc?.imageHeightPx ?? 600;
 
   // Pending locked PDF state when a user selects a password-protected PDF
   const [pendingLockedFile, setPendingLockedFile] = useState<{
@@ -300,10 +310,13 @@ export function ReferenceWorkspacePanel({
     const el = scrollContainerRef.current;
     if (!el) return;
     const updateSize = () => {
-      setViewportSize({
-        width: Math.max(180, el.clientWidth),
-        height: Math.max(180, el.clientHeight),
-      });
+      const nextW = Math.max(180, el.clientWidth);
+      const nextH = Math.max(180, el.clientHeight);
+      setViewportSize((prev) =>
+        Math.abs(prev.width - nextW) < 2 && Math.abs(prev.height - nextH) < 2
+          ? prev
+          : { width: nextW, height: nextH },
+      );
     };
     updateSize();
     const ro = new ResizeObserver(updateSize);
@@ -380,20 +393,21 @@ export function ReferenceWorkspacePanel({
   }, [referenceDoc?.id, referenceDoc?.sourceKind, referenceBytes, activePassword]);
 
   // Compute zoom & render current PDF page + TextLayer, or image geometry
+  // Intentionally depends ONLY on view/page primitives so annotation edits and search never re-rasterise the PDF
   useEffect(() => {
-    if (!referenceDoc) return;
+    if (!refId || !refSourceKind) return;
 
-    if (referenceDoc.sourceKind === 'image') {
-      const w = referenceDoc.imageWidthPx || 800;
-      const h = referenceDoc.imageHeightPx || 600;
-      const rot = normalizePdfRotation(referenceDoc.userRotation);
+    if (refSourceKind === 'image') {
+      const w = refImageWidthPx;
+      const h = refImageHeightPx;
+      const rot = normalizePdfRotation(refUserRotation);
       const dispW = rot === 90 || rot === 270 ? h : w;
       const dispH = rot === 90 || rot === 270 ? w : h;
 
-      let effectiveZoom = referenceDoc.zoom;
-      if (referenceDoc.fitMode === 'fit-width') {
+      let effectiveZoom = refZoom;
+      if (refFitMode === 'fit-width') {
         effectiveZoom = (viewportSize.width - 36) / Math.max(1, dispW);
-      } else if (referenceDoc.fitMode === 'fit-page') {
+      } else if (refFitMode === 'fit-page') {
         effectiveZoom = Math.min(
           (viewportSize.width - 36) / Math.max(1, dispW),
           (viewportSize.height - 36) / Math.max(1, dispH),
@@ -401,13 +415,24 @@ export function ReferenceWorkspacePanel({
       }
       effectiveZoom = Math.max(0.2, Math.min(4, effectiveZoom));
 
-      setPageGeometry({
-        viewBox: [0, 0, w, h],
-        effectiveRotation: rot,
-        zoom: effectiveZoom,
-        widthPx: dispW * effectiveZoom,
-        heightPx: dispH * effectiveZoom,
-      });
+      setPageGeometry((prev) =>
+        prev.viewBox[0] === 0 &&
+        prev.viewBox[1] === 0 &&
+        prev.viewBox[2] === w &&
+        prev.viewBox[3] === h &&
+        prev.effectiveRotation === rot &&
+        Math.abs(prev.zoom - effectiveZoom) < 1e-4 &&
+        Math.abs(prev.widthPx - dispW * effectiveZoom) < 0.2 &&
+        Math.abs(prev.heightPx - dispH * effectiveZoom) < 0.2
+          ? prev
+          : {
+              viewBox: [0, 0, w, h],
+              effectiveRotation: rot,
+              zoom: effectiveZoom,
+              widthPx: dispW * effectiveZoom,
+              heightPx: dispH * effectiveZoom,
+            },
+      );
       return;
     }
 
@@ -418,18 +443,18 @@ export function ReferenceWorkspacePanel({
 
     const renderPage = async () => {
       try {
-        const pageNum = Math.max(1, Math.min(pdfDoc.numPages, referenceDoc.currentPage));
+        const pageNum = Math.max(1, Math.min(pdfDoc.numPages, refCurrentPage));
         const page = await pdfDoc.getPage(pageNum);
         if (cancelled) return;
 
         const inherentRot = normalizePdfRotation(page.rotate);
-        const effRot = normalizePdfRotation(inherentRot + referenceDoc.userRotation);
+        const effRot = normalizePdfRotation(inherentRot + refUserRotation);
         const baseViewport = page.getViewport({ scale: 1, rotation: effRot });
 
-        let effZoom = referenceDoc.zoom;
-        if (referenceDoc.fitMode === 'fit-width') {
+        let effZoom = refZoom;
+        if (refFitMode === 'fit-width') {
           effZoom = (viewportSize.width - 36) / Math.max(1, baseViewport.width);
-        } else if (referenceDoc.fitMode === 'fit-page') {
+        } else if (refFitMode === 'fit-page') {
           effZoom = Math.min(
             (viewportSize.width - 36) / Math.max(1, baseViewport.width),
             (viewportSize.height - 36) / Math.max(1, baseViewport.height),
@@ -440,13 +465,24 @@ export function ReferenceWorkspacePanel({
         const viewport = page.getViewport({ scale: effZoom, rotation: effRot });
         const rawView = page.view as [number, number, number, number];
 
-        setPageGeometry({
-          viewBox: rawView,
-          effectiveRotation: effRot,
-          zoom: effZoom,
-          widthPx: viewport.width,
-          heightPx: viewport.height,
-        });
+        setPageGeometry((prev) =>
+          prev.viewBox[0] === rawView[0] &&
+          prev.viewBox[1] === rawView[1] &&
+          prev.viewBox[2] === rawView[2] &&
+          prev.viewBox[3] === rawView[3] &&
+          prev.effectiveRotation === effRot &&
+          Math.abs(prev.zoom - effZoom) < 1e-4 &&
+          Math.abs(prev.widthPx - viewport.width) < 0.2 &&
+          Math.abs(prev.heightPx - viewport.height) < 0.2
+            ? prev
+            : {
+                viewBox: rawView,
+                effectiveRotation: effRot,
+                zoom: effZoom,
+                widthPx: viewport.width,
+                heightPx: viewport.height,
+              },
+        );
 
         const canvas = canvasRef.current;
         if (canvas && !cancelled) {
@@ -479,23 +515,8 @@ export function ReferenceWorkspacePanel({
             viewport,
           });
           await textLayerInstance.render();
-
-          // Highlight search matches inside the rendered text layer spans
-          const cleanQuery = searchQuery.trim().toLowerCase();
-          if (cleanQuery) {
-            const spans = Array.from(textLayerDiv.querySelectorAll('span'));
-            const activeMatch = searchMatches[activeMatchIdx];
-            const isMatchPage = activeMatch?.pageNumber === pageNum;
-            let seenOnPage = 0;
-            for (const sp of spans) {
-              const txt = (sp.textContent ?? '').toLowerCase();
-              if (txt.includes(cleanQuery)) {
-                const isActiveSpan =
-                  isMatchPage && seenOnPage === (activeMatch?.occurrenceOnPage ?? 0);
-                sp.classList.add(isActiveSpan ? 'pdf-search-hit-active' : 'pdf-search-hit');
-                seenOnPage += 1;
-              }
-            }
+          if (!cancelled) {
+            setTextLayerVersion((v) => v + 1);
           }
         }
       } catch (err) {
@@ -513,15 +534,43 @@ export function ReferenceWorkspacePanel({
       textLayerInstance?.cancel();
     };
   }, [
-    activeMatchIdx,
     pdfDoc,
-    referenceDoc,
-    searchMatches,
-    searchQuery,
+    refCurrentPage,
+    refFitMode,
+    refId,
+    refImageHeightPx,
+    refImageWidthPx,
+    refSourceKind,
+    refUserRotation,
+    refZoom,
     setReferenceError,
     viewportSize.height,
     viewportSize.width,
   ]);
+
+  // Apply search highlights on already-rendered TextLayer spans without re-rasterising the PDF
+  useEffect(() => {
+    const textLayerDiv = textLayerRef.current;
+    if (!textLayerDiv || refSourceKind !== 'pdf') return;
+
+    const spans = Array.from(textLayerDiv.querySelectorAll('span'));
+    const cleanQuery = searchQuery.trim().toLowerCase();
+    const activeMatch = searchMatches[activeMatchIdx];
+    const isMatchPage = activeMatch?.pageNumber === refCurrentPage;
+    let seenOnPage = 0;
+
+    for (const sp of spans) {
+      sp.classList.remove('pdf-search-hit', 'pdf-search-hit-active');
+      if (!cleanQuery) continue;
+      const txt = (sp.textContent ?? '').toLowerCase();
+      if (txt.includes(cleanQuery)) {
+        const isActiveSpan =
+          isMatchPage && seenOnPage === (activeMatch?.occurrenceOnPage ?? 0);
+        sp.classList.add(isActiveSpan ? 'pdf-search-hit-active' : 'pdf-search-hit');
+        seenOnPage += 1;
+      }
+    }
+  }, [activeMatchIdx, refCurrentPage, refSourceKind, searchMatches, searchQuery, textLayerVersion]);
 
   const handleOpenFile = useCallback(
     async (file: File) => {
@@ -1340,7 +1389,7 @@ export function ReferenceWorkspacePanel({
               <button
                 type="button"
                 onClick={() => deletePdfAnnotations(pdfSelectedIds)}
-                className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#D9534F]/50 px-2 text-xs font-bold text-[#D9534F] hover:bg-red-50"
+                className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#B42318]/50 px-2 text-xs font-bold text-[#B42318] hover:bg-red-50"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Delete ({pdfSelectedIds.length})</span>
@@ -1369,7 +1418,7 @@ export function ReferenceWorkspacePanel({
                       clearCurrentPdfPageAnnotations();
                       setConfirmClearPage(false);
                     }}
-                    className="min-h-[32px] rounded bg-[#D9534F] px-2 text-xs font-bold text-white"
+                    className="min-h-[32px] rounded bg-[#B42318] px-2 text-xs font-bold text-white"
                   >
                     Confirm clear
                   </button>
@@ -1553,13 +1602,13 @@ export function ReferenceWorkspacePanel({
           {referenceError ? (
             <div
               role="alert"
-              className="my-auto w-full max-w-md rounded border border-[#D9534F]/45 p-5 shadow-sm"
+              className="my-auto w-full max-w-md rounded border border-[#B42318]/45 p-5 shadow-sm"
               style={{
                 backgroundColor: palette.surfaceBg,
                 color: palette.textPrimary,
               }}
             >
-              <div className="flex items-center gap-2 text-[#D9534F]">
+              <div className="flex items-center gap-2 text-[#B42318]">
                 <Lock className="h-5 w-5 shrink-0" aria-hidden="true" />
                 <h2 className="text-base font-bold">{referenceError.title}</h2>
               </div>
@@ -1828,7 +1877,7 @@ export function ReferenceWorkspacePanel({
                         type="button"
                         onClick={() => deletePdfAnnotations([item.id])}
                         aria-label="Delete item"
-                        className="rounded p-0.5 text-[#D9534F] hover:bg-black/10"
+                        className="rounded p-0.5 text-[#B42318] hover:bg-black/10"
                       >
                         <Trash2 className="h-3 w-3" aria-hidden="true" />
                       </button>

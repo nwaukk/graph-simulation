@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Group,
   Panel,
@@ -263,7 +263,7 @@ export function WorkspaceArea() {
             }}
             className="min-h-0 min-w-0 flex-1"
           >
-            <Panel id="reference" defaultSize={`${refSize}%`} minSize="22%">
+            <Panel id="reference" minSize="22%">
               {renderReferenceNode()}
             </Panel>
 
@@ -279,7 +279,7 @@ export function WorkspaceArea() {
               />
             </Separator>
 
-            <Panel id="graph" defaultSize={`${rem}%`} minSize="20%">
+            <Panel id="graph" minSize="20%">
               <WorkspacePanelFrame
                 panelId="graph"
                 title={graphDef.title}
@@ -305,7 +305,7 @@ export function WorkspaceArea() {
               />
             </Separator>
 
-            <Panel id="writing" defaultSize={`${rem}%`} minSize="20%">
+            <Panel id="writing" minSize="20%">
               {isGraphAndSolver ? (
                 solverDef.render(notebook)
               ) : (
@@ -349,7 +349,7 @@ export function WorkspaceArea() {
             }}
             className="min-h-0 min-w-0 flex-1"
           >
-            <Panel id="reference" defaultSize={`${topSize}%`} minSize="24%">
+            <Panel id="reference" minSize="24%">
               {renderReferenceNode()}
             </Panel>
 
@@ -365,7 +365,7 @@ export function WorkspaceArea() {
               />
             </Separator>
 
-            <Panel id="booklet" defaultSize={`${100 - topSize}%`} minSize="24%">
+            <Panel id="booklet" minSize="24%">
               <Group
                 orientation="horizontal"
                 defaultLayout={{ graph: 50, writing: 50 }}
@@ -441,7 +441,7 @@ export function WorkspaceArea() {
           }}
           className="min-h-0 min-w-0 flex-1"
         >
-          <Panel id="reference" defaultSize={`${referenceSplitPct}%`} minSize="25%">
+          <Panel id="reference" minSize="25%">
             {renderReferenceNode()}
           </Panel>
 
@@ -457,7 +457,7 @@ export function WorkspaceArea() {
             />
           </Separator>
 
-          <Panel id="booklet" defaultSize={`${100 - referenceSplitPct}%`} minSize="25%">
+          <Panel id="booklet" minSize="25%">
             <div className="flex h-full min-h-0 flex-col">
               <div
                 className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5"
@@ -581,10 +581,26 @@ export function WorkspaceArea() {
   }
 
   // Desktop & Tablet: Resizable, collapsible split panels
-  const defaultLayout: Layout = {
-    graph: layout.hiddenPanels.graph ? 0 : layout.hiddenPanels.writing ? 100 : layout.splitSizes.graph,
-    writing: layout.hiddenPanels.writing ? 0 : layout.hiddenPanels.graph ? 100 : layout.splitSizes.writing,
-  };
+  const defaultLayout = useMemo<Layout>(
+    () => ({
+      graph: layout.hiddenPanels.graph
+        ? 0
+        : layout.hiddenPanels.writing
+          ? 100
+          : layout.splitSizes.graph,
+      writing: layout.hiddenPanels.writing
+        ? 0
+        : layout.hiddenPanels.graph
+          ? 100
+          : layout.splitSizes.writing,
+    }),
+    [
+      layout.hiddenPanels.graph,
+      layout.hiddenPanels.writing,
+      layout.splitSizes.graph,
+      layout.splitSizes.writing,
+    ],
+  );
 
   return (
     <main
@@ -625,15 +641,9 @@ export function WorkspaceArea() {
         <Panel
           id="graph"
           panelRef={graphPanelRef}
-          defaultSize={`${layout.splitSizes.graph}%`}
           minSize={graphDef.minSize}
           collapsible
           collapsedSize={0}
-          onResize={(size) => {
-            if (size.asPercentage === 0 && !layout.hiddenPanels.graph) {
-              setPanelHidden('graph', true);
-            }
-          }}
         >
           <WorkspacePanelFrame
             panelId="graph"
@@ -667,15 +677,9 @@ export function WorkspaceArea() {
         <Panel
           id="writing"
           panelRef={writingPanelRef}
-          defaultSize={`${layout.splitSizes.writing}%`}
           minSize={rightDef.minSize}
           collapsible
           collapsedSize={0}
-          onResize={(size) => {
-            if (size.asPercentage === 0 && !layout.hiddenPanels.writing) {
-              setPanelHidden('writing', true);
-            }
-          }}
         >
           {isGraphAndSolver ? (
             solverDef.render(notebook)

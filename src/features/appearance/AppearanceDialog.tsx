@@ -297,7 +297,7 @@ export function AppearanceDialog() {
                   resetAppearance();
                   setConfirmReset(false);
                 }}
-                className="min-h-[44px] rounded bg-[#D9534F] px-3 py-1.5 text-xs font-bold text-white"
+                className="min-h-[44px] rounded bg-[#B42318] px-3 py-1.5 text-xs font-bold text-white"
               >
                 Confirm reset
               </button>
