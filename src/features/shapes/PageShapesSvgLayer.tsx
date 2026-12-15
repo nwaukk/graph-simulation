@@ -12,6 +12,7 @@ import { formatCleanNumber } from '../../core/scalesAndAxes';
 import type { ThemePalette } from '../../core/themes';
 import type {
   GraphPageConfig,
+  ImageObject,
   PageObject,
   ShapeFillGradient,
   ShapeObject,
@@ -149,7 +150,8 @@ export function PageShapesSvgLayer({
 
   const shapeAndTextObjects = useMemo(() => {
     const list = objects.filter(
-      (obj): obj is ShapeObject | TextObject => obj.kind === 'shape' || obj.kind === 'text',
+      (obj): obj is ShapeObject | TextObject | ImageObject =>
+        obj.kind === 'shape' || obj.kind === 'text' || obj.kind === 'image',
     );
     if (draftShape) {
       return [...list, draftShape];
@@ -736,6 +738,31 @@ export function PageShapesSvgLayer({
     );
   };
 
+  const renderImage = (imgObj: ImageObject) => {
+    const posMm = anchorToPageMm({ x: imgObj.x, y: imgObj.y }, imgObj.anchorSpace, graphConfig);
+    const tl = toScreen(posMm);
+    const wPx = Math.max(12, imgObj.widthMm * scaleToCssPx);
+    const hPx = Math.max(12, imgObj.heightMm * scaleToCssPx);
+    const cx = tl.xPx + wPx / 2;
+    const cy = tl.yPx + hPx / 2;
+    const rotTransform =
+      imgObj.rotationDeg && Math.abs(imgObj.rotationDeg) > 1e-4
+        ? `rotate(${imgObj.rotationDeg} ${cx.toFixed(2)} ${cy.toFixed(2)})`
+        : undefined;
+    return (
+      <g key={imgObj.id} opacity={imgObj.opacity} transform={rotTransform}>
+        <image
+          href={imgObj.dataUrl}
+          x={tl.xPx}
+          y={tl.yPx}
+          width={wPx}
+          height={hPx}
+          preserveAspectRatio="none"
+        />
+      </g>
+    );
+  };
+
   // Preserve unused import check cleanly
   void getMmPerUnit;
 
@@ -762,7 +789,11 @@ export function PageShapesSvgLayer({
       </defs>
       <g clipPath={`url(#${clipId})`}>
         {shapeAndTextObjects.map((obj) =>
-          obj.kind === 'shape' ? renderShape(obj) : renderText(obj),
+          obj.kind === 'shape'
+            ? renderShape(obj)
+            : obj.kind === 'image'
+              ? renderImage(obj)
+              : renderText(obj),
         )}
       </g>
     </svg>

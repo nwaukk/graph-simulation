@@ -6,10 +6,12 @@ import {
   createAddInkStrokeCommand,
   createAddPageObjectsCommand,
   createAddPointCommand,
+  createClearPageCommand,
   createClearPointsCommand,
   createDeleteEquationCommand,
   createDeletePageObjectsCommand,
   createDeletePointCommand,
+  createRenamePageCommand,
   createReorderPageObjectsCommand,
   createReplacePageStrokesCommand,
   createResetGridSettingsCommand,
@@ -25,6 +27,19 @@ import {
   undoLastCommand,
   type NotebookCommand,
 } from '../core/commands';
+import {
+  getSelectionGroupBoundsMm,
+  anchorToPageMm,
+  convertObjectAnchorSpace,
+  createDefaultInstruments,
+  pageMmToAnchor,
+  translateObjectMm,
+  type CompassInstrumentState,
+  type MmPoint,
+  type ProtractorInstrumentState,
+  type RulerInstrumentState,
+} from '../core/geometry';
+import type { ContextMenuTarget } from '../core/contextMenu';
 import {
   clampZoom,
   computeFitBoxView,
@@ -42,15 +57,6 @@ import {
   createDefaultDataTableState,
   createDefaultNotebook,
 } from '../core/defaults';
-import {
-  anchorToPageMm,
-  convertObjectAnchorSpace,
-  createDefaultInstruments,
-  translateObjectMm,
-  type CompassInstrumentState,
-  type ProtractorInstrumentState,
-  type RulerInstrumentState,
-} from '../core/geometry';
 import {
   computeOriginForPreset,
   nextPointLabel,
@@ -114,6 +120,7 @@ import {
   type AngleUnit,
   type AxisScale,
   type BookletPage,
+  type DataTableRow,
   type DataTableState,
   type EquationLineStyle,
   type EquationObject,
@@ -399,6 +406,28 @@ interface AppState {
   notebooksDialogTab: NotebooksDialogTab;
   userGuideFocus: UserGuideFocus;
 
+  // Context menu, confirm dialog & quick edit modals
+  contextMenu: { target: ContextMenuTarget; clientX: number; clientY: number } | null;
+  confirmDialog: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    action: { kind: 'clear-page'; pageId: string } | { kind: 'delete-page'; pageId: string };
+  } | null;
+  pointEditModal: {
+    pageId: string;
+    pointId: string;
+    initialFocus: 'coords' | 'label';
+  } | null;
+  pageRenameModal: {
+    pageId: string;
+    currentTitle: string;
+  } | null;
+  editingEquationId: string | null;
+  tableClipboardRow: DataTableRow | null;
+  lastPointerPageMm: Record<PanelId, { pageId: string; xMm: number; yMm: number } | null>;
+  clipboardMarkerText: string | null;
+
   initialize: () => Promise<void>;
   retryLoad: () => Promise<void>;
   resetNotebookToDefault: () => Promise<void>;
@@ -547,13 +576,29 @@ interface AppState {
     nextObjects: PageObject[],
   ) => void;
   deletePageObjects: (pageId: string, label: string, targetIds: string[]) => void;
-  duplicateSelectedObjects: (pageId?: string) => void;
-  copySelectedObjects: () => void;
-  pasteClipboardObjects: (targetPageId?: string) => void;
-  groupSelectedObjects: (pageId?: string) => void;
-  ungroupSelectedObjects: (pageId?: string) => void;
-  convertSelectedAnchorSpace: (targetSpace: AnchorSpace, pageId?: string) => void;
-  reorderSelectedObjects: (direction: 'forward' | 'backward', pageId?: string) => void;
+  duplicateSelectedObjects: (pageId?: string, targetIds?: string[]) => void;
+  copySelectedObjects: (pageId?: string, targetIds?: string[]) => string | null;
+  cutSelectedObjects: (pageId?: string, targetIds?: string[]) => string | null;
+  pasteClipboardObjects: (targetPageId?: string, targetPageMm?: MmPoint) => void;
+  selectAllPageObjects: (pageId?: string) => void;
+  setSelectedObjectsLocked: (locked: boolean, pageId?: string, targetIds?: string[]) => void;
+  updateSelectedObjectsStyle: (
+    patch: { color?: string; widthMm?: number },
+    pageId?: string,
+    targetIds?: string[],
+  ) => void;
+  groupSelectedObjects: (pageId?: string, targetIds?: string[]) => void;
+  ungroupSelectedObjects: (pageId?: string, targetIds?: string[]) => void;
+  convertSelectedAnchorSpace: (
+    targetSpace: AnchorSpace,
+    pageId?: string,
+    targetIds?: string[],
+  ) => void;
+  reorderSelectedObjects: (
+    direction: 'forward' | 'backward' | 'front' | 'back',
+    pageId?: string,
+    targetIds?: string[],
+  ) => void;
 
   // Day 7 / 10: Equations, Data Table & Transformation Lab
   setDataDrawerOpen: (open: boolean) => void;
@@ -740,6 +785,46 @@ interface AppState {
     | { ok: false; error: string }
   >;
   clearAllAppData: () => Promise<void>;
+
+  // Right-click context menu & quick-action helpers
+  openContextMenu: (target: ContextMenuTarget, clientX: number, clientY: number) => void;
+  closeContextMenu: () => void;
+  openConfirmDialog: (dialog: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    action: { kind: 'clear-page'; pageId: string } | { kind: 'delete-page'; pageId: string };
+  }) => void;
+  closeConfirmDialog: () => void;
+  executeConfirmDialogAction: () => void;
+  openPointEditModal: (
+    pageId: string,
+    pointId: string,
+    initialFocus?: 'coords' | 'label',
+  ) => void;
+  closePointEditModal: () => void;
+  openPageRenameModal: (pageId: string) => void;
+  closePageRenameModal: () => void;
+  setEditingEquationId: (equationId: string | null) => void;
+  openEquationForEdit: (equationId: string) => void;
+  setLastPointerPageMm: (
+    panel: PanelId,
+    pos: { pageId: string; xMm: number; yMm: number } | null,
+  ) => void;
+  clearPageContents: (pageId: string) => void;
+  renamePageById: (pageId: string, nextTitle: string) => void;
+  togglePointProjectionLines: (pageId: string, pointId: string) => void;
+  showPointInDataTable: (pageId: string, pointId: string) => void;
+  copyDataTableRow: (pageId: string, rowId: string) => void;
+  cutDataTableRow: (pageId: string, rowId: string) => void;
+  pasteDataTableRow: (pageId: string, targetRowId: string) => void;
+  insertDataTableRowRelative: (
+    pageId: string,
+    rowId: string,
+    where: 'above' | 'below',
+  ) => void;
+  clearDataTableRowCells: (pageId: string, rowId: string) => void;
+  deleteDataTableRow: (pageId: string, rowId: string) => void;
 }
 
 function getGraphPage(notebook: Notebook, pageId: string): GraphPage | undefined {
@@ -942,6 +1027,18 @@ export const useAppStore = create<AppState>((set, get) => {
     notebooksDialogTab: 'notebooks',
     userGuideFocus: 'top',
 
+    contextMenu: null,
+    confirmDialog: null,
+    pointEditModal: null,
+    pageRenameModal: null,
+    editingEquationId: null,
+    tableClipboardRow: null,
+    lastPointerPageMm: {
+      graph: null,
+      writing: null,
+    },
+    clipboardMarkerText: null,
+
     initialize: async () => {
       set({ loading: true, loadError: null });
       try {
@@ -1129,8 +1226,9 @@ export const useAppStore = create<AppState>((set, get) => {
         openMenuId: null,
       }),
 
-    setOpenMenuId: (menuId) => set({ openMenuId: menuId }),
-    setFindToolOpen: (open) => set({ findToolOpen: open, openMenuId: null }),
+    setOpenMenuId: (menuId) =>
+      set((s) => ({ openMenuId: menuId, contextMenu: menuId ? null : s.contextMenu })),
+    setFindToolOpen: (open) => set({ findToolOpen: open, openMenuId: null, contextMenu: null }),
     setActiveSolverTab: (tab) => set({ activeSolverTab: tab }),
     setNotebooksDialogTab: (tab) => set({ notebooksDialogTab: tab }),
 
@@ -2609,8 +2707,13 @@ export const useAppStore = create<AppState>((set, get) => {
     deletePageObjects: (pageId, label, targetIds) => {
       const page = get().notebook.pages.find((p) => p.id === pageId);
       if (!page || targetIds.length === 0) return;
-      const cmd = createDeletePageObjectsCommand(pageId, label, page.objects, targetIds);
-      const removed = new Set(targetIds);
+      const targetSet = new Set(targetIds);
+      const unlockedIds = page.objects
+        .filter((o) => targetSet.has(o.id) && !o.locked)
+        .map((o) => o.id);
+      if (unlockedIds.length === 0) return;
+      const cmd = createDeletePageObjectsCommand(pageId, label, page.objects, unlockedIds);
+      const removed = new Set(unlockedIds);
       get().executeNotebookCommand(cmd);
       set((s) => ({
         selectedObjectIds: s.selectedObjectIds.filter((id) => !removed.has(id)),
@@ -2618,10 +2721,11 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
     },
 
-    duplicateSelectedObjects: (pageId) => {
+    duplicateSelectedObjects: (pageId, targetIds) => {
       const state = get();
-      if (state.selectedObjectIds.length === 0) return;
-      const idSet = new Set(state.selectedObjectIds);
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length === 0) return;
+      const idSet = new Set(rawIds);
       const targetPage = pageId
         ? state.notebook.pages.find((p) => p.id === pageId)
         : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
@@ -2634,6 +2738,10 @@ export const useAppStore = create<AppState>((set, get) => {
       const groupMap = new Map<string, string>();
       const clones: PageObject[] = sourceObjs.map((obj, idx) => {
         const cloned = clonePageObject(obj);
+        if (cloned.kind === 'point') {
+          delete cloned.tableRowId;
+        }
+        delete cloned.locked;
         const shifted = translateObjectMm(cloned, 6, 6, graphCfg);
         let nextGroupId = obj.groupId;
         if (obj.groupId) {
@@ -2659,12 +2767,16 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ selectedObjectIds: clones.map((c) => c.id) });
     },
 
-    copySelectedObjects: () => {
+    copySelectedObjects: (pageId, targetIds) => {
       const state = get();
-      if (state.selectedObjectIds.length === 0) return;
-      const idSet = new Set(state.selectedObjectIds);
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length === 0) return null;
+      const idSet = new Set(rawIds);
       const collected: PageObject[] = [];
-      for (const page of state.notebook.pages) {
+      const pagesToScan = pageId
+        ? state.notebook.pages.filter((p) => p.id === pageId)
+        : state.notebook.pages;
+      for (const page of pagesToScan) {
         for (const obj of page.objects) {
           if (idSet.has(obj.id)) {
             collected.push(clonePageObject(obj));
@@ -2672,11 +2784,46 @@ export const useAppStore = create<AppState>((set, get) => {
         }
       }
       if (collected.length > 0) {
-        set({ clipboardObjects: collected });
+        const marker = `[GraphBook:${collected.length}:${Date.now()}]`;
+        set({ clipboardObjects: collected, clipboardMarkerText: marker });
+        return marker;
       }
+      return null;
     },
 
-    pasteClipboardObjects: (targetPageId) => {
+    cutSelectedObjects: (pageId, targetIds) => {
+      const state = get();
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length === 0) return null;
+      const idSet = new Set(rawIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
+      if (!targetPage) return null;
+
+      const cuttable = targetPage.objects.filter((o) => idSet.has(o.id) && !o.locked);
+      if (cuttable.length === 0) return null;
+      const collected = cuttable.map(clonePageObject);
+      const marker = `[GraphBook:${collected.length}:${Date.now()}]`;
+      set({ clipboardObjects: collected, clipboardMarkerText: marker });
+
+      const removedIds = cuttable.map((o) => o.id);
+      const removedSet = new Set(removedIds);
+      const cmd = createDeletePageObjectsCommand(
+        targetPage.id,
+        'Cut selection',
+        targetPage.objects,
+        removedIds,
+      );
+      get().executeNotebookCommand(cmd);
+      set((s) => ({
+        selectedObjectIds: s.selectedObjectIds.filter((id) => !removedSet.has(id)),
+        editingTextId: s.editingTextId && removedSet.has(s.editingTextId) ? null : s.editingTextId,
+      }));
+      return marker;
+    },
+
+    pasteClipboardObjects: (targetPageId, targetPageMm) => {
       const state = get();
       if (state.clipboardObjects.length === 0) return;
       const targetPage = targetPageId
@@ -2687,11 +2834,17 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!targetPage) return;
 
       const graphCfg = targetPage.kind === 'graph' ? targetPage.config : undefined;
-      const groupMap = new Map<string, string>();
-      const pasted: PageObject[] = state.clipboardObjects.map((obj, idx) => {
+      const preShift: PageObject[] = state.clipboardObjects.map((obj) => {
         let copy = clonePageObject(obj);
+        delete copy.locked;
+        if (copy.kind === 'point') {
+          delete copy.tableRowId;
+        }
         // Convert graph-anchored objects to paper-anchored if pasted onto a ruled page
-        if (targetPage.kind === 'ruled' && (copy.kind === 'shape' || copy.kind === 'text')) {
+        if (
+          targetPage.kind === 'ruled' &&
+          (copy.kind === 'shape' || copy.kind === 'text' || copy.kind === 'image')
+        ) {
           if (copy.anchorSpace === 'graph') {
             const sourceGraph = resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
             if (sourceGraph) {
@@ -2724,16 +2877,31 @@ export const useAppStore = create<AppState>((set, get) => {
             opacity: 1,
           };
         }
-        const shifted = translateObjectMm(copy, 8, 8, graphCfg);
-        let nextGroupId = obj.groupId;
-        if (obj.groupId) {
-          if (!groupMap.has(obj.groupId)) {
+        return copy;
+      });
+
+      let dxMm = 8;
+      let dyMm = 8;
+      if (targetPageMm) {
+        const groupBox = getSelectionGroupBoundsMm(preShift, graphCfg);
+        if (groupBox) {
+          dxMm = targetPageMm.xMm - groupBox.cx;
+          dyMm = targetPageMm.yMm - groupBox.cy;
+        }
+      }
+
+      const groupMap = new Map<string, string>();
+      const pasted: PageObject[] = preShift.map((copy, idx) => {
+        const shifted = translateObjectMm(copy, dxMm, dyMm, graphCfg);
+        let nextGroupId = copy.groupId;
+        if (copy.groupId) {
+          if (!groupMap.has(copy.groupId)) {
             groupMap.set(
-              obj.groupId,
+              copy.groupId,
               `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             );
           }
-          nextGroupId = groupMap.get(obj.groupId);
+          nextGroupId = groupMap.get(copy.groupId);
         }
         return {
           ...shifted,
@@ -2746,13 +2914,97 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const cmd = createAddPageObjectsCommand(targetPage.id, 'Paste selection', pasted);
       get().executeNotebookCommand(cmd);
-      set({ selectedObjectIds: pasted.map((p) => p.id) });
+      set({
+        selectedObjectIds: pasted.map((p) => p.id),
+        selectedPointId: pasted.length === 1 && pasted[0].kind === 'point' ? pasted[0].id : null,
+      });
     },
 
-    groupSelectedObjects: (pageId) => {
+    selectAllPageObjects: (pageId) => {
       const state = get();
-      if (state.selectedObjectIds.length < 2) return;
-      const idSet = new Set(state.selectedObjectIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.activePageKind === 'writing'
+          ? resolveActiveRuledPage(state.notebook, state.activeRuledPageId)
+          : resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
+      if (!targetPage) return;
+      const selectableIds = targetPage.objects
+        .filter((o) => o.kind !== 'equation')
+        .map((o) => o.id);
+      set({
+        selectedObjectIds: selectableIds,
+        selectedPointId: null,
+        editingTextId: null,
+      });
+    },
+
+    setSelectedObjectsLocked: (locked, pageId, targetIds) => {
+      const state = get();
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length === 0) return;
+      const idSet = new Set(rawIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
+      if (!targetPage) return;
+
+      const prevObjs = targetPage.objects.filter(
+        (o) => idSet.has(o.id) && Boolean(o.locked) !== locked,
+      );
+      if (prevObjs.length === 0) return;
+      const nextObjs = prevObjs.map((o) => {
+        const copy = clonePageObject(o);
+        if (locked) {
+          copy.locked = true;
+        } else {
+          delete copy.locked;
+        }
+        return copy;
+      });
+      const cmd = createUpdatePageObjectsCommand(
+        targetPage.id,
+        locked ? 'Lock objects' : 'Unlock objects',
+        prevObjs,
+        nextObjs,
+      );
+      get().executeNotebookCommand(cmd);
+    },
+
+    updateSelectedObjectsStyle: (patch, pageId, targetIds) => {
+      const state = get();
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length === 0) return;
+      const idSet = new Set(rawIds);
+      const targetPage = pageId
+        ? state.notebook.pages.find((p) => p.id === pageId)
+        : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
+      if (!targetPage) return;
+
+      const prevObjs = targetPage.objects.filter((o) => idSet.has(o.id) && !o.locked);
+      if (prevObjs.length === 0) return;
+      const nextObjs: PageObject[] = prevObjs.map((obj) => {
+        const copy = clonePageObject(obj);
+        if (copy.kind === 'stroke') {
+          if (patch.color !== undefined) copy.color = patch.color;
+          if (patch.widthMm !== undefined) copy.widthMm = patch.widthMm;
+        } else if (copy.kind === 'shape') {
+          if (patch.color !== undefined) copy.strokeColor = patch.color;
+          if (patch.widthMm !== undefined) copy.strokeWidthMm = patch.widthMm;
+        } else if (copy.kind === 'text') {
+          if (patch.color !== undefined) copy.color = patch.color;
+        } else if (copy.kind === 'point') {
+          if (patch.color !== undefined) copy.color = patch.color;
+        }
+        return copy;
+      });
+      get().updatePageObjects(targetPage.id, 'Update object colour and thickness', prevObjs, nextObjs);
+    },
+
+    groupSelectedObjects: (pageId, targetIds) => {
+      const state = get();
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length < 2) return;
+      const idSet = new Set(rawIds);
       const targetPage = pageId
         ? state.notebook.pages.find((p) => p.id === pageId)
         : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
@@ -2771,10 +3023,11 @@ export const useAppStore = create<AppState>((set, get) => {
       get().executeNotebookCommand(cmd);
     },
 
-    ungroupSelectedObjects: (pageId) => {
+    ungroupSelectedObjects: (pageId, targetIds) => {
       const state = get();
-      if (state.selectedObjectIds.length === 0) return;
-      const idSet = new Set(state.selectedObjectIds);
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length === 0) return;
+      const idSet = new Set(rawIds);
       const targetPage = pageId
         ? state.notebook.pages.find((p) => p.id === pageId)
         : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
@@ -2792,10 +3045,11 @@ export const useAppStore = create<AppState>((set, get) => {
       get().executeNotebookCommand(cmd);
     },
 
-    convertSelectedAnchorSpace: (targetSpace, pageId) => {
+    convertSelectedAnchorSpace: (targetSpace, pageId, targetIds) => {
       const state = get();
-      if (state.selectedObjectIds.length === 0) return;
-      const idSet = new Set(state.selectedObjectIds);
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length === 0) return;
+      const idSet = new Set(rawIds);
       const targetPage = pageId
         ? state.notebook.pages.find((p) => p.id === pageId)
         : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
@@ -2804,7 +3058,8 @@ export const useAppStore = create<AppState>((set, get) => {
       const prevObjs = targetPage.objects.filter(
         (o) =>
           idSet.has(o.id) &&
-          (o.kind === 'shape' || o.kind === 'text') &&
+          !o.locked &&
+          (o.kind === 'shape' || o.kind === 'text' || o.kind === 'image') &&
           o.anchorSpace !== targetSpace,
       );
       if (prevObjs.length === 0) return;
@@ -2821,24 +3076,26 @@ export const useAppStore = create<AppState>((set, get) => {
       get().executeNotebookCommand(cmd);
     },
 
-    reorderSelectedObjects: (direction, pageId) => {
+    reorderSelectedObjects: (direction, pageId, targetIds) => {
       const state = get();
-      if (state.selectedObjectIds.length === 0) return;
-      const idSet = new Set(state.selectedObjectIds);
+      const rawIds = targetIds ?? state.selectedObjectIds;
+      if (rawIds.length === 0) return;
+      const idSet = new Set(rawIds);
       const targetPage = pageId
         ? state.notebook.pages.find((p) => p.id === pageId)
         : state.notebook.pages.find((p) => p.objects.some((o) => idSet.has(o.id)));
       if (!targetPage) return;
 
+      const toFront = direction === 'forward' || direction === 'front';
       const prevOrder = targetPage.objects.map((o) => o.id);
       const selected = prevOrder.filter((id) => idSet.has(id));
       const rest = prevOrder.filter((id) => !idSet.has(id));
-      const nextOrder = direction === 'forward' ? [...rest, ...selected] : [...selected, ...rest];
+      const nextOrder = toFront ? [...rest, ...selected] : [...selected, ...rest];
 
       if (prevOrder.every((id, i) => id === nextOrder[i])) return;
       const cmd = createReorderPageObjectsCommand(
         targetPage.id,
-        direction === 'forward' ? 'Bring forward' : 'Send backward',
+        toFront ? 'Bring to front' : 'Send to back',
         prevOrder,
         nextOrder,
       );
@@ -4247,6 +4504,285 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
       get().fitPanelPage('graph');
       get().fitPanelPage('writing');
+    },
+
+    openContextMenu: (target, clientX, clientY) =>
+      set({
+        contextMenu: { target, clientX, clientY },
+        openMenuId: null,
+      }),
+
+    closeContextMenu: () =>
+      set((s) => (s.contextMenu ? { contextMenu: null } : s)),
+
+    openConfirmDialog: (dialog) =>
+      set({
+        confirmDialog: dialog,
+        contextMenu: null,
+      }),
+
+    closeConfirmDialog: () =>
+      set((s) => (s.confirmDialog ? { confirmDialog: null } : s)),
+
+    executeConfirmDialogAction: () => {
+      const dialog = get().confirmDialog;
+      if (!dialog) return;
+      set({ confirmDialog: null });
+      if (dialog.action.kind === 'clear-page') {
+        get().clearPageContents(dialog.action.pageId);
+      } else if (dialog.action.kind === 'delete-page') {
+        get().deleteNotebookPage(dialog.action.pageId);
+      }
+    },
+
+    openPointEditModal: (pageId, pointId, initialFocus = 'coords') =>
+      set({
+        pointEditModal: { pageId, pointId, initialFocus },
+        contextMenu: null,
+      }),
+
+    closePointEditModal: () =>
+      set((s) => (s.pointEditModal ? { pointEditModal: null } : s)),
+
+    openPageRenameModal: (pageId) => {
+      const page = get().notebook.pages.find((p) => p.id === pageId);
+      if (!page) return;
+      const currentTitle =
+        page.kind === 'ruled' ? page.config.title : (page.config.customTitle ?? '');
+      set({
+        pageRenameModal: { pageId, currentTitle },
+        contextMenu: null,
+      });
+    },
+
+    closePageRenameModal: () =>
+      set((s) => (s.pageRenameModal ? { pageRenameModal: null } : s)),
+
+    setEditingEquationId: (equationId) => set({ editingEquationId: equationId }),
+
+    openEquationForEdit: (equationId) =>
+      set({
+        editingEquationId: equationId,
+        dataDrawerTab: 'equations',
+        dataDrawerOpen: true,
+        dataDrawerCollapsed: false,
+        contextMenu: null,
+      }),
+
+    setLastPointerPageMm: (panel, pos) =>
+      set((s) => ({
+        lastPointerPageMm: {
+          ...s.lastPointerPageMm,
+          [panel]: pos,
+        },
+      })),
+
+    clearPageContents: (pageId) => {
+      const page = get().notebook.pages.find((p) => p.id === pageId);
+      if (!page) return;
+      if (page.objects.length === 0 && (page.kind !== 'graph' || (page.dataTable?.rows.length ?? 0) === 0)) {
+        return;
+      }
+      const cmd = createClearPageCommand(
+        pageId,
+        page.objects,
+        page.kind === 'graph' ? page.dataTable : undefined,
+        'Clear page',
+      );
+      get().executeNotebookCommand(cmd);
+      set({
+        selectedObjectIds: [],
+        selectedPointId: null,
+        selectedTableRowId: null,
+        editingTextId: null,
+      });
+    },
+
+    renamePageById: (pageId, nextTitle) => {
+      const page = get().notebook.pages.find((p) => p.id === pageId);
+      if (!page) return;
+      const prevTitle =
+        page.kind === 'ruled' ? page.config.title : (page.config.customTitle ?? '');
+      const cleanNext = nextTitle.trim();
+      if (cleanNext === prevTitle) return;
+      const cmd = createRenamePageCommand(pageId, prevTitle, cleanNext);
+      get().executeNotebookCommand(cmd);
+    },
+
+    togglePointProjectionLines: (pageId, pointId) => {
+      const gp = getGraphPage(get().notebook, pageId);
+      if (!gp) return;
+      const pt = gp.objects.find(
+        (o): o is PlottedPointObject => o.kind === 'point' && o.id === pointId,
+      );
+      if (!pt) return;
+      const ptMm = anchorToPageMm({ x: pt.x, y: pt.y }, 'graph', gp.config);
+      const matchingProjIds = gp.objects
+        .filter((o) => {
+          if (o.kind !== 'shape' || o.shapeType !== 'projection' || o.locked || o.points.length === 0) {
+            return false;
+          }
+          const projMm = anchorToPageMm(o.points[0], o.anchorSpace, gp.config);
+          return Math.hypot(projMm.xMm - ptMm.xMm, projMm.yMm - ptMm.yMm) <= 1.5;
+        })
+        .map((o) => o.id);
+
+      if (matchingProjIds.length > 0) {
+        get().deletePageObjects(pageId, 'Remove projection lines', matchingProjIds);
+        return;
+      }
+
+      const proj: PageObject = {
+        id: `shp-proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'shape',
+        zIndex: gp.objects.length + 1,
+        createdAt: new Date().toISOString(),
+        shapeType: 'projection',
+        anchorSpace: 'graph',
+        points: [{ x: pt.x, y: pt.y }],
+        strokeColor: pt.color,
+        strokeWidthMm: 0.45,
+        dashStyle: 'dashed',
+        fillColor: null,
+        fillGradient: null,
+        opacity: 0.9,
+      };
+      get().addPageObjects(pageId, 'Add projection lines', [proj]);
+    },
+
+    showPointInDataTable: (pageId, pointId) => {
+      const gp = getGraphPage(get().notebook, pageId);
+      if (!gp) return;
+      const pt = gp.objects.find(
+        (o): o is PlottedPointObject => o.kind === 'point' && o.id === pointId,
+      );
+      if (!pt) return;
+
+      const prevTable = gp.dataTable ?? createDefaultDataTableState();
+      if (pt.tableRowId && prevTable.rows.some((r) => r.id === pt.tableRowId)) {
+        get().selectTableRow(pageId, pt.tableRowId);
+        get().setDataDrawerTab('table');
+        return;
+      }
+
+      const rowId = `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const newRow: DataTableRow = {
+        id: rowId,
+        x: formatTableCellNumber(pt.x),
+        y: formatTableCellNumber(pt.y),
+        xNum: pt.x,
+        yNum: pt.y,
+        label: pt.label,
+        notes: '',
+        source: 'manual',
+      };
+      const nextTable: DataTableState = {
+        ...prevTable,
+        rows: [...prevTable.rows, newRow],
+      };
+      const prevPt = clonePageObject(pt);
+      const nextPt: PlottedPointObject = { ...pt, tableRowId: rowId };
+      const tblCmd = createUpdateDataTableCommand(pageId, 'Add point to data table', prevTable, nextTable);
+      const ptCmd = createUpdatePageObjectsCommand(pageId, 'Link point to data table', [prevPt], [nextPt]);
+      get().executeNotebookCommand({
+        id: `cmd-link-pt-tbl-${Date.now()}`,
+        label: 'Show point in data table',
+        timestamp: new Date().toISOString(),
+        execute: (nb) => ptCmd.execute(tblCmd.execute(nb)),
+        undo: (nb) => tblCmd.undo(ptCmd.undo(nb)),
+      });
+      get().selectTableRow(pageId, rowId);
+      get().setDataDrawerTab('table');
+    },
+
+    copyDataTableRow: (pageId, rowId) => {
+      const gp = getGraphPage(get().notebook, pageId);
+      const row = gp?.dataTable?.rows.find((r) => r.id === rowId);
+      if (!row) return;
+      set({ tableClipboardRow: { ...row } });
+    },
+
+    cutDataTableRow: (pageId, rowId) => {
+      const gp = getGraphPage(get().notebook, pageId);
+      const row = gp?.dataTable?.rows.find((r) => r.id === rowId);
+      if (!row) return;
+      set({ tableClipboardRow: { ...row } });
+      get().deleteDataTableRow(pageId, rowId);
+    },
+
+    pasteDataTableRow: (pageId, targetRowId) => {
+      const copied = get().tableClipboardRow;
+      if (!copied) return;
+      get().updateDataTable(pageId, 'Paste table row', (prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) =>
+          r.id === targetRowId
+            ? {
+                ...r,
+                x: copied.x,
+                y: copied.y,
+                xNum: copied.xNum,
+                yNum: copied.yNum,
+                label: copied.label,
+                notes: copied.notes,
+                source: r.source === 'generated' ? 'generated-edited' : 'manual',
+              }
+            : r,
+        ),
+      }));
+    },
+
+    insertDataTableRowRelative: (pageId, rowId, where) => {
+      const newId = `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const blankRow: DataTableRow = {
+        id: newId,
+        x: '',
+        y: '',
+        xNum: null,
+        yNum: null,
+        label: '',
+        notes: '',
+        source: 'manual',
+      };
+      get().updateDataTable(
+        pageId,
+        where === 'above' ? 'Insert table row above' : 'Insert table row below',
+        (prev) => {
+          const idx = prev.rows.findIndex((r) => r.id === rowId);
+          if (idx < 0) return { ...prev, rows: [...prev.rows, blankRow] };
+          const nextRows = [...prev.rows];
+          nextRows.splice(where === 'above' ? idx : idx + 1, 0, blankRow);
+          return { ...prev, rows: nextRows };
+        },
+      );
+      get().selectTableRow(pageId, newId);
+    },
+
+    clearDataTableRowCells: (pageId, rowId) => {
+      get().updateDataTable(pageId, 'Clear table row cells', (prev) => ({
+        ...prev,
+        rows: prev.rows.map((r) =>
+          r.id === rowId
+            ? {
+                ...r,
+                x: '',
+                y: '',
+                xNum: null,
+                yNum: null,
+                label: '',
+                notes: '',
+                source: r.source === 'generated' ? 'generated-edited' : r.source,
+              }
+            : r,
+        ),
+      }));
+    },
+
+    deleteDataTableRow: (pageId, rowId) => {
+      get().updateDataTable(pageId, 'Delete table row', (prev) => ({
+        ...prev,
+        rows: prev.rows.filter((r) => r.id !== rowId),
+      }));
     },
   };
 });

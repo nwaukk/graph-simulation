@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { ContextMenuPortal } from './components/ContextMenuPortal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PointEditDialog } from './components/PointEditDialog';
 import { TopBar } from './components/TopBar';
+import { resolvePageContextTarget } from './core/contextMenu';
+import { graphToMm, mmToScreen } from './core/coordinates';
+import { getObjectBoundsMm } from './core/geometry';
+import { resolveActiveGraphPage, resolveActiveRuledPage } from './core/notebooks';
 import { resolveThemePalette } from './core/themes';
 import { getAnimationStepCount } from './core/teaching';
+import type { ImageObject, TextObject } from './core/types';
 import { usePrefersReducedMotion } from './core/useReducedMotion';
 import { AppearanceDialog } from './features/appearance/AppearanceDialog';
 import { FindToolPalette } from './features/dock/FindToolPalette';
@@ -69,8 +77,12 @@ export default function App() {
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
   const copySelectedObjects = useAppStore((s) => s.copySelectedObjects);
+  const cutSelectedObjects = useAppStore((s) => s.cutSelectedObjects);
   const pasteClipboardObjects = useAppStore((s) => s.pasteClipboardObjects);
   const duplicateSelectedObjects = useAppStore((s) => s.duplicateSelectedObjects);
+  const selectAllPageObjects = useAppStore((s) => s.selectAllPageObjects);
+  const addPageObjects = useAppStore((s) => s.addPageObjects);
+  const setSelectedObjectIds = useAppStore((s) => s.setSelectedObjectIds);
   const groupSelectedObjects = useAppStore((s) => s.groupSelectedObjects);
   const ungroupSelectedObjects = useAppStore((s) => s.ungroupSelectedObjects);
   const deletePageObjects = useAppStore((s) => s.deletePageObjects);
@@ -79,6 +91,9 @@ export default function App() {
   const deletePdfAnnotations = useAppStore((s) => s.deletePdfAnnotations);
   const lastEditDomain = useAppStore((s) => s.lastEditDomain);
   const notebook = useAppStore((s) => s.notebook);
+  const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
+  const activeRuledPageId = useAppStore((s) => s.activeRuledPageId);
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
   const teaching = useAppStore((s) => s.teaching);
   const exitPresentationMode = useAppStore((s) => s.exitPresentationMode);
   const setAnimationPlaying = useAppStore((s) => s.setAnimationPlaying);
@@ -226,8 +241,24 @@ export default function App() {
     teaching.animation.speed,
   ]);
 
-  // Global keyboard shortcuts (Space to pan, +/- zoom, 0 fit, Ctrl+Z/Y undo/redo)
+  // Global keyboard shortcuts & OS clipboard copy/cut/paste
   useEffect(() => {
+    const getActivePageAndSlot = () => {
+      const st = useAppStore.getState();
+      const slot: 'graph' | 'writing' = st.activePageKind === 'writing' ? 'writing' : 'graph';
+      const page =
+        slot === 'graph'
+          ? resolveActiveGraphPage(st.notebook, st.activeGraphPageId)
+          : resolveActiveRuledPage(st.notebook, st.activeRuledPageId);
+      const widthMm = page?.config.pageWidthMm ?? 210;
+      const heightMm = page?.config.pageHeightMm ?? 297;
+      const pointerMm = st.lastPointerPageMm[slot] ?? {
+        xMm: widthMm * 0.5,
+        yMm: heightMm * 0.5,
+      };
+      return { st, slot, page, pointerMm };
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       if (mod && !e.altKey && e.key.toLowerCase() === 'k') {
@@ -237,6 +268,10 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
+        const st = useAppStore.getState();
+        if (st.confirmDialog || st.pointEditModal || st.pageRenameModal || st.contextMenu) {
+          return;
+        }
         if (findToolOpen) {
           e.preventDefault();
           setFindToolOpen(false);
@@ -263,6 +298,63 @@ export default function App() {
         return;
       }
 
+      // Shift+F10 or ContextMenu key opens the context menu for the active selection/page
+      if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+        e.preventDefault();
+        const { st, slot, page, pointerMm } = getActivePageAndSlot();
+        if (!page) return;
+        const view = st.views[slot];
+        const panelLabel = slot === 'graph' ? 'Graph page' : 'Ruled page';
+        const panelEl = document.querySelector(`section[aria-label="${panelLabel}"] .relative`);
+        const rect = panelEl?.getBoundingClientRect() ?? {
+          left: 0,
+          top: 64,
+          width: window.innerWidth,
+          height: window.innerHeight - 64,
+        };
+
+        let anchorMm = { xMm: pointerMm.xMm, yMm: pointerMm.yMm };
+        if (st.selectedPointId && page.kind === 'graph') {
+          const pt = page.objects.find((o) => o.kind === 'point' && o.id === st.selectedPointId);
+          if (pt && pt.kind === 'point') {
+            anchorMm = graphToMm(
+              { x: pt.x, y: pt.y },
+              {
+                originXmm: page.config.originMm.x,
+                originYmm: page.config.originMm.y,
+                scaleX: page.config.scaleX,
+                scaleY: page.config.scaleY,
+              },
+            );
+          }
+        } else if (st.selectedObjectIds.length > 0) {
+          const selSet = new Set(st.selectedObjectIds);
+          const firstObj = page.objects.find((o) => selSet.has(o.id));
+          if (firstObj) {
+            const b = getObjectBoundsMm(firstObj);
+            if (b) {
+              anchorMm = {
+                xMm: (b.minX + b.maxX) * 0.5,
+                yMm: (b.minY + b.maxY) * 0.5,
+              };
+            }
+          }
+        }
+
+        const scr = mmToScreen(anchorMm, view);
+        const clientX = Math.max(8, Math.min(window.innerWidth - 8, rect.left + scr.xPx));
+        const clientY = Math.max(8, Math.min(window.innerHeight - 8, rect.top + scr.yPx));
+
+        const resolved = resolvePageContextTarget({
+          page,
+          pageMm: anchorMm,
+          selectedObjectIds: st.selectedObjectIds,
+          toleranceMm: 5,
+        });
+        openContextMenu(resolved.target, clientX, clientY);
+        return;
+      }
+
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
         setSpacePanActive(true);
@@ -281,16 +373,47 @@ export default function App() {
           redo();
           return;
         }
+        if (lower === 'a') {
+          e.preventDefault();
+          const pageId = activePageKind === 'graph' ? activeGraphPageId : activeRuledPageId;
+          if (pageId) {
+            selectAllPageObjects(pageId);
+          }
+          return;
+        }
         if (lower === 'c') {
-          e.preventDefault();
-          copySelectedObjects();
+          const domSelection = window.getSelection()?.toString() ?? '';
+          if (domSelection.trim() && lastEditDomain === 'reference') {
+            return;
+          }
+          // Let native copy event fire when there is no DOM text selection, or handle directly
+          if (!domSelection.trim()) {
+            e.preventDefault();
+            const marker = copySelectedObjects();
+            if (marker && navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(marker).catch(() => {
+                /* Ignore clipboard permission denial */
+              });
+            }
+            return;
+          }
           return;
         }
-        if (lower === 'v') {
+        if (lower === 'x') {
+          const domSelection = window.getSelection()?.toString() ?? '';
+          if (domSelection.trim() && lastEditDomain === 'reference') {
+            return;
+          }
           e.preventDefault();
-          pasteClipboardObjects();
+          const marker = cutSelectedObjects();
+          if (marker && navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(marker).catch(() => {
+              /* Ignore clipboard permission denial */
+            });
+          }
           return;
         }
+        // Note: Ctrl+V is handled via window 'paste' listener so external text and images work seamlessly
         if (lower === 'd') {
           e.preventDefault();
           duplicateSelectedObjects();
@@ -358,6 +481,101 @@ export default function App() {
       }
     };
 
+    const handlePaste = (e: ClipboardEvent) => {
+      if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) {
+        return;
+      }
+      const { st, page, pointerMm } = getActivePageAndSlot();
+      if (!page) return;
+      const cd = e.clipboardData;
+
+      // 1. Check pasted image file from OS clipboard
+      const items = cd?.items ? Array.from(cd.items) : [];
+      const imageItem = items.find((item) => item.type.startsWith('image/'));
+      if (imageItem) {
+        const file = imageItem.getAsFile();
+        if (file) {
+          e.preventDefault();
+          const reader = new FileReader();
+          reader.onload = () => {
+            const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+            if (!dataUrl) return;
+            const img = new window.Image();
+            img.onload = () => {
+              const natW = Math.max(1, img.naturalWidth || 200);
+              const natH = Math.max(1, img.naturalHeight || 200);
+              const maxSideMm = 80;
+              const aspect = natW / natH;
+              const wMm = aspect >= 1 ? maxSideMm : maxSideMm * aspect;
+              const hMm = aspect >= 1 ? maxSideMm / aspect : maxSideMm;
+              const imgObj: ImageObject = {
+                id: `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                kind: 'image',
+                zIndex: page.objects.length + 1,
+                createdAt: new Date().toISOString(),
+                anchorSpace: 'paper',
+                x: Math.max(4, Math.min((page.config.pageWidthMm ?? 210) - wMm - 4, pointerMm.xMm - wMm * 0.5)),
+                y: Math.max(4, Math.min((page.config.pageHeightMm ?? 297) - hMm - 4, pointerMm.yMm - hMm * 0.5)),
+                widthMm: wMm,
+                heightMm: hMm,
+                dataUrl,
+                mimeType: file.type || 'image/png',
+                naturalWidth: natW,
+                naturalHeight: natH,
+                opacity: 1,
+                rotationDeg: 0,
+              };
+              addPageObjects(page.id, 'Paste image', [imgObj]);
+              setSelectedObjectIds([imgObj.id]);
+            };
+            img.src = dataUrl;
+          };
+          reader.readAsDataURL(file);
+          return;
+        }
+      }
+
+      const plainText = cd?.getData('text/plain') ?? '';
+      const hasInternalMarker =
+        Boolean(st.clipboardMarkerText) && plainText.trim() === (st.clipboardMarkerText ?? '').trim();
+
+      if (hasInternalMarker || (!plainText.trim() && st.clipboardObjects.length > 0)) {
+        e.preventDefault();
+        pasteClipboardObjects(page.id, pointerMm);
+        return;
+      }
+
+      if (plainText.trim()) {
+        e.preventDefault();
+        const trimmed = plainText.trim();
+        const newText: TextObject = {
+          id: `txt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'text',
+          zIndex: page.objects.length + 1,
+          createdAt: new Date().toISOString(),
+          anchorSpace: 'paper',
+          x: Math.max(6, Math.min((page.config.pageWidthMm ?? 210) - 56, pointerMm.xMm - 24)),
+          y: Math.max(6, Math.min((page.config.pageHeightMm ?? 297) - 18, pointerMm.yMm - 7)),
+          widthMm: Math.min(110, Math.max(36, trimmed.length * 2.1 + 10)),
+          heightMm: Math.max(12, Math.ceil(trimmed.split('\n').length * 6 + 4)),
+          text: trimmed,
+          fontSizeMm: 4.5,
+          color: st.shapeSettings.strokeColor,
+          backgroundColor: '#FEFEFC',
+          borderColor: '#CBD5E1',
+          opacity: 1,
+        };
+        addPageObjects(page.id, 'Paste text', [newText]);
+        setSelectedObjectIds([newText.id]);
+        return;
+      }
+
+      if (st.clipboardObjects.length > 0) {
+        e.preventDefault();
+        pasteClipboardObjects(page.id, pointerMm);
+      }
+    };
+
     const handleKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         setSpacePanActive(false);
@@ -367,17 +585,23 @@ export default function App() {
     const handleBlur = () => setSpacePanActive(false);
 
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('paste', handlePaste);
     window.addEventListener('keyup', handleKeyUp);
     window.addEventListener('blur', handleBlur);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('paste', handlePaste);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleBlur);
     };
   }, [
+    activeGraphPageId,
     activeModal,
     activePageKind,
+    activeRuledPageId,
+    addPageObjects,
     copySelectedObjects,
+    cutSelectedObjects,
     deletePageObjects,
     deletePdfAnnotations,
     duplicateSelectedObjects,
@@ -387,15 +611,18 @@ export default function App() {
     groupSelectedObjects,
     lastEditDomain,
     notebook.pages,
+    openContextMenu,
     openMenuId,
     pasteClipboardObjects,
     pdfSelectedAnnotationIds,
     redo,
+    selectAllPageObjects,
     selectedObjectIds,
     setActiveModal,
     setActiveTool,
     setFindToolOpen,
     setOpenMenuId,
+    setSelectedObjectIds,
     setSpacePanActive,
     teaching.presentationMode,
     undo,
@@ -631,6 +858,10 @@ export default function App() {
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
       />
+
+      <ContextMenuPortal />
+      <PointEditDialog />
+      <ConfirmDialog />
 
       <PwaUpdateBanner />
     </div>

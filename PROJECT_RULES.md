@@ -81,3 +81,19 @@ TOOL GROUPING (apply to every existing and future tool)
   6. Help: Find a tool (Ctrl+K), keyboard shortcuts, user guide, install app (offline), run self-test.
 - Every new built tool or command added on later days MUST be registered in src/core/toolCatalog.ts under its matching group or top menu, and unbuilt groups remain hidden automatically.
 
+CONTEXT MENUS (by area — extend the matching area when adding new built features)
+- Triggers: mouse right-click, stylus barrel button, touch long press (never while drawing), and Shift+F10 / Menu key. Never draw or erase on right-click. Keep the browser menu inside text boxes and inputs.
+- Selection behaviour: right-clicking an unselected object selects it (or its group); right-clicking inside an existing selection keeps the whole selection.
+- Order in every menu: Cut / Copy / Paste first, area actions next, Delete or Clear last and separated. Grey out unavailable actions; omit built features that do not belong to the area.
+- Menus:
+  1. Graph page, empty space: Paste here | Plot point here, Move origin here (snap to gridline), Add text, Select all, Fit page, Scale and grid settings.
+  2. Plotted point: Copy coordinates | Edit coordinates, Label, Show in table, Projection lines to axes | Delete.
+  3. Graph line or curve: Copy equation | Edit equation, Colour and line style, Show/hide intercepts, roots and turning points, Tangent here, Normal here, Hide | Delete.
+  4. Drawn object or selection (either page): Cut, Copy, Paste | Duplicate, Group/Ungroup, Bring to front, Send to back, Lock/Unlock, Colour and thickness, Anchor to Paper/Graph (graph page only) | Delete.
+  5. Ruled page, empty space: Paste here | Add text, Select all, Line spacing, Add page | Clear page (confirm dialog).
+  6. Data table: Cut, Copy, Paste | Insert row above, Insert row below, Clear cells | Delete row.
+  7. PDF or reference: Copy selected text | Highlight, Add comment, Add sticky note, Rotate page, Fit width.
+  8. Page thumbnails: Rename, Duplicate, Move up, Move down | Delete (confirm dialog).
+  9. Panel header or tool dock: Maximise / Restore size, Hide, Reset position (panel headers); Dock left, right, top or bottom, Float, Reset position (tool dock).
+- Every destructive context action uses the same undoable command system as buttons and shortcuts; clearing or deleting a page always confirms in an in-app dialog first.
+

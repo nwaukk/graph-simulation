@@ -381,6 +381,10 @@ export function applyEraserToStrokesMm(
   const nextStrokes: InkStrokeObject[] = [];
 
   for (const stroke of strokes) {
+    if (stroke.locked) {
+      nextStrokes.push(stroke);
+      continue;
+    }
     if (mode === 'stroke') {
       if (doesPathIntersectStrokeMm(stroke, eraserPathMm, radiusMm)) {
         changed = true;

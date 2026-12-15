@@ -2,6 +2,7 @@ import { EyeOff, Maximize2, Minimize2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import type { ThemePalette } from '../../core/themes';
+import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import { useAppStore, type PanelId } from '../../state/useAppStore';
 import { PaperViewport } from './PaperViewport';
 
@@ -31,9 +32,24 @@ export function WorkspacePanelFrame({
   const fitGraphGrid = useAppStore((s) => s.fitGraphGrid);
   const setActivePageKind = useAppStore((s) => s.setActivePageKind);
   const activePageKind = useAppStore((s) => s.activePageKind);
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
 
   const isActive = activePageKind === panelId;
   const zoomPercent = Math.round(view.zoom * 100);
+
+  const headerContextTrigger = useContextMenuTrigger({
+    onOpen: ({ clientX, clientY }) => {
+      openContextMenu(
+        {
+          area: 'panel-header',
+          panelId,
+          panelTitle: title,
+        },
+        clientX,
+        clientY,
+      );
+    },
+  });
 
   return (
     <section
@@ -44,6 +60,7 @@ export function WorkspacePanelFrame({
     >
       {/* Quiet panel header */}
       <div
+        {...headerContextTrigger}
         className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-2.5"
         style={{
           backgroundColor: palette.surfaceAltBg,

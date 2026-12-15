@@ -177,7 +177,7 @@ export function convertObjectAnchorSpace(
       ry: obj.ry !== undefined ? nextRadii.ry : undefined,
     };
   }
-  if (obj.kind === 'text') {
+  if (obj.kind === 'text' || obj.kind === 'image') {
     if (obj.anchorSpace === targetSpace) return obj;
     const posMm = anchorToPageMm({ x: obj.x, y: obj.y }, obj.anchorSpace, config);
     const nextPos = pageMmToAnchor(posMm, targetSpace, config);
@@ -301,7 +301,7 @@ export function getObjectBoundsMm(
     };
   }
 
-  if (obj.kind === 'text') {
+  if (obj.kind === 'text' || obj.kind === 'image') {
     const pos = anchorToPageMm({ x: obj.x, y: obj.y }, obj.anchorSpace, config);
     const w = Math.max(8, obj.widthMm);
     const h = Math.max(6, obj.heightMm);
@@ -497,7 +497,7 @@ export function hitTestObjectMm(
     return doesPathIntersectStrokeMm(obj, [ptMm], toleranceMm);
   }
 
-  if (obj.kind === 'text') {
+  if (obj.kind === 'text' || obj.kind === 'image') {
     const box = getObjectBoundsMm(obj, config);
     if (!box) return false;
     return (
@@ -635,7 +635,7 @@ export function translateObjectMm(
       })),
     };
   }
-  if (obj.kind === 'text') {
+  if (obj.kind === 'text' || obj.kind === 'image') {
     const cur = anchorToPageMm({ x: obj.x, y: obj.y }, obj.anchorSpace, config);
     const next = pageMmToAnchor(
       { xMm: cur.xMm + dxMm, yMm: cur.yMm + dyMm },
@@ -688,7 +688,7 @@ export function resizeObjectInBoxMm(
     };
   }
 
-  if (obj.kind === 'text') {
+  if (obj.kind === 'text' || obj.kind === 'image') {
     const pos = anchorToPageMm({ x: obj.x, y: obj.y }, obj.anchorSpace, config);
     const mapped = mapPt(pos);
     const nextPos = pageMmToAnchor(mapped, obj.anchorSpace, config);
@@ -748,7 +748,7 @@ export function rotateObjectAroundCenterMm(
     };
   }
 
-  if (obj.kind === 'text') {
+  if (obj.kind === 'text' || obj.kind === 'image') {
     const pos = anchorToPageMm({ x: obj.x, y: obj.y }, obj.anchorSpace, config);
     const boxCenter = { xMm: pos.xMm + obj.widthMm / 2, yMm: pos.yMm + obj.heightMm / 2 };
     const nextCenter = rotatePointAroundMm(boxCenter, center, deltaDeg);

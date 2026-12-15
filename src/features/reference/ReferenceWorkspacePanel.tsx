@@ -42,7 +42,7 @@ import {
   PDF_WARN_PAGE_COUNT,
   type PdfLoadErrorInfo,
 } from '../../core/pdfErrorMessages';
-import { normalizePdfRotation } from '../../core/pdfCoordinates';
+import { createPdfPageTransform, normalizePdfRotation } from '../../core/pdfCoordinates';
 import { createSampleMathWorksheetPdf, exportAnnotatedPdf } from '../../core/pdfExport';
 import { resolveThemePalette } from '../../core/themes';
 import type {
@@ -51,6 +51,7 @@ import type {
   PdfRotationDeg,
   PdfShapeSubKind,
 } from '../../core/types';
+import { isCanvasGestureActive, useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import type { ReferenceLayoutMode } from '../../core/workspace';
 import { useAppStore } from '../../state/useAppStore';
 import { PdfAnnotationLayer } from './PdfAnnotationLayer';
@@ -227,6 +228,7 @@ export function ReferenceWorkspacePanel({
   const clearCurrentPdfPageAnnotations = useAppStore((s) => s.clearCurrentPdfPageAnnotations);
   const undoPdfAnnotation = useAppStore((s) => s.undoPdfAnnotation);
   const redoPdfAnnotation = useAppStore((s) => s.redoPdfAnnotation);
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
 
   const palette = resolveThemePalette(appearance);
   const activeRefLayout = layout.referenceLayout ?? 'pdf-left';
@@ -234,8 +236,51 @@ export function ReferenceWorkspacePanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pageSheetRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
+
+  const headerContextTrigger = useContextMenuTrigger({
+    onOpen: ({ clientX, clientY }) => {
+      openContextMenu(
+        {
+          area: 'panel-header',
+          panelId: 'reference',
+          panelTitle: 'Reference PDF',
+        },
+        clientX,
+        clientY,
+      );
+    },
+  });
+
+  const pageContextTrigger = useContextMenuTrigger({
+    isDrawingActive: () => isCanvasGestureActive(),
+    onOpen: ({ clientX, clientY }) => {
+      if (!referenceDoc) return;
+      const rect = pageSheetRef.current?.getBoundingClientRect();
+      const vpX = rect ? Math.max(0, Math.min(pageGeometry.widthPx, clientX - rect.left)) : pageGeometry.widthPx * 0.5;
+      const vpY = rect ? Math.max(0, Math.min(pageGeometry.heightPx, clientY - rect.top)) : pageGeometry.heightPx * 0.5;
+      const tf = createPdfPageTransform(
+        pageGeometry.viewBox,
+        pageGeometry.zoom,
+        pageGeometry.effectiveRotation,
+      );
+      const pdfPoint = tf.viewportToPdf({ x: vpX, y: vpY });
+      const selectedText = window.getSelection()?.toString() ?? '';
+      openContextMenu(
+        {
+          area: 'reference',
+          pageNumber: referenceDoc.currentPage,
+          pdfPoint,
+          selectedText,
+          originRotDeg: pageGeometry.effectiveRotation,
+        },
+        clientX,
+        clientY,
+      );
+    },
+  });
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
@@ -859,6 +904,7 @@ export function ReferenceWorkspacePanel({
 
       {/* Row 1: Document Bar, Navigation, Zoom, Rotation & Layout Modes */}
       <div
+        {...headerContextTrigger}
         className="flex flex-wrap items-center justify-between gap-1.5 border-b px-2.5 py-1.5"
         style={{
           backgroundColor: palette.surfaceBg,
@@ -1763,6 +1809,8 @@ export function ReferenceWorkspacePanel({
 
               {/* Document Page Sheet + TextLayer + Canonical PDF Annotation Overlay */}
               <div
+                ref={pageSheetRef}
+                {...pageContextTrigger}
                 className="relative shrink-0 overflow-hidden bg-[#FEFEFC] shadow-[0_6px_22px_rgba(15,23,42,0.18)]"
                 style={{
                   width: `${Math.max(1, pageGeometry.widthPx)}px`,

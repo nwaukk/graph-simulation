@@ -619,7 +619,7 @@ export function GraphMathsSvgLayer({
     activeTool === 'hand' || activeTool === 'pointer' || spacePanActive;
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+    if (disablePointerLayer || e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
     const coords = clientToPageAndGridMm(e.clientX, e.clientY);
     if (!coords) return;
 
@@ -1567,7 +1567,7 @@ export function GraphMathsSvgLayer({
                     setHoveredTarget((prev) => (prev === 'x-axis' ? null : prev))
                   }
                   onPointerDown={(e) => {
-                    if (e.button !== 0 || e.altKey) return;
+                    if (e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
                     e.stopPropagation();
                     svgRef.current?.setPointerCapture(e.pointerId);
                     setDragState({
@@ -1590,7 +1590,7 @@ export function GraphMathsSvgLayer({
                     setHoveredTarget((prev) => (prev === 'y-axis' ? null : prev))
                   }
                   onPointerDown={(e) => {
-                    if (e.button !== 0 || e.altKey) return;
+                    if (e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
                     e.stopPropagation();
                     svgRef.current?.setPointerCapture(e.pointerId);
                     setDragState({
@@ -1613,7 +1613,7 @@ export function GraphMathsSvgLayer({
                     setHoveredTarget((prev) => (prev === 'origin' ? null : prev))
                   }
                   onPointerDown={(e) => {
-                    if (e.button !== 0 || e.altKey) return;
+                    if (e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
                     e.stopPropagation();
                     svgRef.current?.setPointerCapture(e.pointerId);
                     setDragState({
@@ -2912,7 +2912,7 @@ export function GraphMathsSvgLayer({
               transform={`translate(${gradientOverlay.s1.xPx}, ${gradientOverlay.s1.yPx})`}
               className={!disablePointerLayer ? 'cursor-grab active:cursor-grabbing' : ''}
               onPointerDown={(e) => {
-                if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                if (disablePointerLayer || e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
                 if (activeTool !== 'gradient' && activeTool !== 'interact') return;
                 e.stopPropagation();
                 svgRef.current?.setPointerCapture(e.pointerId);
@@ -2949,7 +2949,7 @@ export function GraphMathsSvgLayer({
                 transform={`translate(${gradientOverlay.s2.xPx}, ${gradientOverlay.s2.yPx})`}
                 className={!disablePointerLayer ? 'cursor-grab active:cursor-grabbing' : ''}
                 onPointerDown={(e) => {
-                  if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                  if (disablePointerLayer || e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
                   if (activeTool !== 'gradient' && activeTool !== 'interact') return;
                   e.stopPropagation();
                   svgRef.current?.setPointerCapture(e.pointerId);
@@ -3035,7 +3035,7 @@ export function GraphMathsSvgLayer({
                         : ''
                     }
                     onPointerDown={(e) => {
-                      if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                      if (disablePointerLayer || e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
                       if (activeTool !== 'interact' && activeTool !== 'point') return;
                       e.stopPropagation();
                       setSelectedPointId(pt.id);
@@ -3055,7 +3055,7 @@ export function GraphMathsSvgLayer({
                       : ''
                   }
                   onPointerDown={(e) => {
-                    if (disablePointerLayer || e.button !== 0 || e.altKey) return;
+                    if (disablePointerLayer || e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
                     if (activeTool !== 'interact' && activeTool !== 'point') return;
                     e.stopPropagation();
                     setSelectedPointId(pt.id);
@@ -3072,6 +3072,7 @@ export function GraphMathsSvgLayer({
                         : [pt.id];
                       setSelectedObjectIds(groupIds);
                     }
+                    if (pt.locked) return;
                     svgRef.current?.setPointerCapture(e.pointerId);
                     setDragState({
                       kind: 'point',
@@ -3092,8 +3093,8 @@ export function GraphMathsSvgLayer({
                       cx={0}
                       cy={0}
                       r={9.5}
-                      fill={`${pt.color}22`}
-                      stroke={pt.color}
+                      fill={pt.locked ? 'rgba(180, 83, 9, 0.14)' : `${pt.color}22`}
+                      stroke={pt.locked ? '#B45309' : pt.color}
                       strokeWidth={1.5}
                       strokeDasharray="3 2"
                     />

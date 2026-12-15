@@ -34,6 +34,7 @@ import {
 } from '../../core/solver';
 import { resolveThemePalette, type ThemePalette } from '../../core/themes';
 import type { AngleUnit, EquationObject, GraphPage } from '../../core/types';
+import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import { useAppStore } from '../../state/useAppStore';
 
 type SolverTab = 'simultaneous' | 'values' | 'equations' | 'compare';
@@ -204,8 +205,23 @@ export function SolverPanel() {
   const clearSolverOverlay = useAppStore((s) => s.clearSolverOverlay);
   const plotExpressionsFromSolver = useAppStore((s) => s.plotExpressionsFromSolver);
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
   const hideCoordinates = useAppStore((s) => s.teaching.hideCoordinates);
   const hideSolutions = useAppStore((s) => s.teaching.hideSolutions);
+
+  const headerContextTrigger = useContextMenuTrigger({
+    onOpen: ({ clientX, clientY }) => {
+      openContextMenu(
+        {
+          area: 'panel-header',
+          panelId: 'solver',
+          panelTitle: 'Solver',
+        },
+        clientX,
+        clientY,
+      );
+    },
+  });
 
   const palette = resolveThemePalette(appearance);
 
@@ -395,6 +411,7 @@ export function SolverPanel() {
     >
       {/* Header matching WorkspacePanelFrame height */}
       <div
+        {...headerContextTrigger}
         className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3"
         style={{
           backgroundColor: palette.surfaceAltBg,

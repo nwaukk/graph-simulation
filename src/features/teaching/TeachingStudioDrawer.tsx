@@ -29,6 +29,7 @@ import {
 } from '../../core/teaching';
 import { resolveThemePalette } from '../../core/themes';
 import { getSystemPrefersReducedMotion, usePrefersReducedMotion } from '../../core/useReducedMotion';
+import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import { useAppStore, type TeachingStudioTab } from '../../state/useAppStore';
 
 interface TeachingStudioDrawerProps {
@@ -99,6 +100,21 @@ export function TeachingStudioDrawer({
     { id: 'formulas', label: 'Formulas', icon: BookOpen },
   ];
 
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
+  const headerContextTrigger = useContextMenuTrigger({
+    onOpen: ({ clientX, clientY }) => {
+      openContextMenu(
+        {
+          area: 'panel-header',
+          panelId: 'teaching',
+          panelTitle: 'Teaching Studio',
+        },
+        clientX,
+        clientY,
+      );
+    },
+  });
+
   const handleSelectAnimation = (kind: TeachingAnimationKind) => {
     startTeachingAnimation(kind, false);
   };
@@ -115,6 +131,7 @@ export function TeachingStudioDrawer({
     >
       {/* Header */}
       <div
+        {...headerContextTrigger}
         className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3"
         style={{
           backgroundColor: palette.surfaceAltBg,

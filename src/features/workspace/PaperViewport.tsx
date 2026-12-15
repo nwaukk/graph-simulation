@@ -134,6 +134,9 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     setActivePageKind(panelId);
+    if (e.button === 2 || e.button === 5 || (e.buttons & 2) !== 0) {
+      return;
+    }
 
     const target = e.target as HTMLElement;
     const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
@@ -317,7 +320,7 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
       onPointerUp={endPointer}
       onPointerCancel={endPointer}
       onPointerDownCapture={(e) => {
-        if (!pointerLaserActive) return;
+        if (!pointerLaserActive || e.button !== 0 || (e.buttons & 2) !== 0) return;
         updateLaserFromEvent(e);
         if (!reducedMotion) {
           setLaserPulse(true);

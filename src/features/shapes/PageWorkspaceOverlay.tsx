@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, RotateCw, X } from 'lucide-react';
+import { Check, Lock, RotateCw, X } from 'lucide-react';
 import { mmToScreen, screenToMm } from '../../core/coordinates';
 import {
   anchorToPageMm,
@@ -23,6 +23,10 @@ import {
 } from '../../core/geometry';
 import { formatCleanNumber, snapMmToGridline } from '../../core/scalesAndAxes';
 import type { ThemePalette } from '../../core/themes';
+import {
+  markCanvasGestureEnd,
+  markCanvasGestureStart,
+} from '../../core/useContextMenuTrigger';
 import type {
   AnchorPoint,
   AnchorSpace,
@@ -241,6 +245,17 @@ export function PageWorkspaceOverlay({
     const idSet = new Set(selectedObjectIds);
     return objects.filter((o) => idSet.has(o.id));
   }, [objects, selectedObjectIds]);
+
+  const unlockedSelectedObjects = useMemo(
+    () => selectedObjectsOnPage.filter((o) => !o.locked),
+    [selectedObjectsOnPage],
+  );
+  const hasLockedSelection = useMemo(
+    () => selectedObjectsOnPage.some((o) => Boolean(o.locked)),
+    [selectedObjectsOnPage],
+  );
+  const allLockedSelection =
+    selectedObjectsOnPage.length > 0 && unlockedSelectedObjects.length === 0;
 
   const selectionBounds = useMemo(() => {
     if (previewBoundsOverride) return previewBoundsOverride;
@@ -618,14 +633,16 @@ export function PageWorkspaceOverlay({
     startMm: MmPoint,
     targetObjs: PageObject[],
   ) => {
-    if (targetObjs.length === 0) return;
+    const movableObjs = targetObjs.filter((o) => !o.locked);
+    if (movableObjs.length === 0) return;
     svgRef.current?.setPointerCapture(e.pointerId);
+    markCanvasGestureStart();
     gestureRef.current = {
       kind: 'move',
       pointerId: e.pointerId,
       startMm,
-      origObjects: targetObjs,
-      latestObjects: targetObjs,
+      origObjects: movableObjs,
+      latestObjects: movableObjs,
       moved: false,
     };
   };
@@ -634,28 +651,32 @@ export function PageWorkspaceOverlay({
     e: React.PointerEvent<Element>,
     handle: ResizeHandleId,
   ) => {
-    if (!selectionBounds || selectedObjectsOnPage.length === 0) return;
+    if (e.button !== 0 || (e.buttons & 2) !== 0) return;
+    if (!selectionBounds || unlockedSelectedObjects.length === 0) return;
     e.stopPropagation();
     e.preventDefault();
     svgRef.current?.setPointerCapture(e.pointerId);
+    markCanvasGestureStart();
     gestureRef.current = {
       kind: 'resize',
       pointerId: e.pointerId,
       handle,
       origBox: selectionBounds,
-      origObjects: selectedObjectsOnPage,
-      latestObjects: selectedObjectsOnPage,
+      origObjects: unlockedSelectedObjects,
+      latestObjects: unlockedSelectedObjects,
       moved: false,
     };
   };
 
   const startRotateSelection = (e: React.PointerEvent<Element>) => {
-    if (!selectionBounds || selectedObjectsOnPage.length === 0) return;
+    if (e.button !== 0 || (e.buttons & 2) !== 0) return;
+    if (!selectionBounds || unlockedSelectedObjects.length === 0) return;
     const rawMm = getRawPaperMm(e.clientX, e.clientY);
     if (!rawMm) return;
     e.stopPropagation();
     e.preventDefault();
     svgRef.current?.setPointerCapture(e.pointerId);
+    markCanvasGestureStart();
     const centerMm = { xMm: selectionBounds.cx, yMm: selectionBounds.cy };
     const startAngleDeg =
       (Math.atan2(rawMm.yMm - centerMm.yMm, rawMm.xMm - centerMm.xMm) * 180) / Math.PI;
@@ -664,8 +685,8 @@ export function PageWorkspaceOverlay({
       pointerId: e.pointerId,
       centerMm,
       startAngleDeg,
-      origObjects: selectedObjectsOnPage,
-      latestObjects: selectedObjectsOnPage,
+      origObjects: unlockedSelectedObjects,
+      latestObjects: unlockedSelectedObjects,
       moved: false,
     };
   };
@@ -676,6 +697,7 @@ export function PageWorkspaceOverlay({
     if (activeMathsTool === 'rule-x-axis' || activeMathsTool === 'rule-y-axis') {
       const kind: ShapeKind =
         activeMathsTool === 'rule-x-axis' ? 'axis-x-ruled' : 'axis-y-ruled';
+      markCanvasGestureStart();
       gestureRef.current = {
         kind: 'draw-shape',
         pointerId: e.pointerId,
@@ -892,6 +914,7 @@ export function PageWorkspaceOverlay({
       activeTool === 'hand' ||
       activeTool === 'pointer' ||
       e.button !== 0 ||
+      (e.buttons & 2) !== 0 ||
       e.altKey
     ) {
       return;
@@ -904,12 +927,13 @@ export function PageWorkspaceOverlay({
       e.stopPropagation();
       e.preventDefault();
       svgRef.current?.setPointerCapture(e.pointerId);
+      markCanvasGestureStart();
 
       if (inkSettings.eraserMode === 'object') {
         const tol = Math.max(2.5, 4 / Math.max(0.4, view.zoom));
         const hit = [...objects]
           .reverse()
-          .find((o) => hitTestObjectMm(o, rawMm, tol, graphConfig));
+          .find((o) => !o.locked && hitTestObjectMm(o, rawMm, tol, graphConfig));
         const erasedIds = new Set<string>();
         if (hit) {
           erasedIds.add(hit.id);
@@ -964,6 +988,7 @@ export function PageWorkspaceOverlay({
       }
 
       svgRef.current?.setPointerCapture(e.pointerId);
+      markCanvasGestureStart();
       if (selectionMode === 'rectangle') {
         setMarqueeRectMm({
           minX: rawMm.xMm,
@@ -996,6 +1021,7 @@ export function PageWorkspaceOverlay({
       e.stopPropagation();
       e.preventDefault();
       svgRef.current?.setPointerCapture(e.pointerId);
+      markCanvasGestureStart();
       const snapped = snapForDrawing(rawMm, false, e.altKey);
       gestureRef.current = {
         kind: 'draw-text-box',
@@ -1056,6 +1082,7 @@ export function PageWorkspaceOverlay({
       }
 
       svgRef.current?.setPointerCapture(e.pointerId);
+      markCanvasGestureStart();
       const space = resolveAnchorSpace();
       gestureRef.current = {
         kind: 'draw-shape',
@@ -1181,7 +1208,7 @@ export function PageWorkspaceOverlay({
       const tol = Math.max(2.5, 4 / Math.max(0.4, view.zoom));
       const hit = [...objects]
         .reverse()
-        .find((o) => !g.erasedIds.has(o.id) && hitTestObjectMm(o, rawMm, tol, graphConfig));
+        .find((o) => !o.locked && !g.erasedIds.has(o.id) && hitTestObjectMm(o, rawMm, tol, graphConfig));
       if (hit) {
         g.erasedIds.add(hit.id);
         onPreviewObjectsChange(objects.filter((o) => !g.erasedIds.has(o.id)));
@@ -1235,6 +1262,7 @@ export function PageWorkspaceOverlay({
       svgRef.current.releasePointerCapture(e.pointerId);
     }
     gestureRef.current = null;
+    markCanvasGestureEnd();
     setPreviewBoundsOverride(null);
     onPreviewObjectsChange(null);
     onDraftShapeChange(null);
@@ -1271,7 +1299,7 @@ export function PageWorkspaceOverlay({
         maxY: Math.max(g.startMm.yMm, g.currMm.yMm),
       };
       const hitIds = objects
-        .filter((o) => doesObjectIntersectRectMm(o, rect, graphConfig))
+        .filter((o) => !o.locked && doesObjectIntersectRectMm(o, rect, graphConfig))
         .map((o) => o.id);
       if (hitIds.length > 0) {
         deletePageObjects(pageId, 'Rectangle erase', hitIds);
@@ -1282,7 +1310,7 @@ export function PageWorkspaceOverlay({
     if (g.kind === 'erase-lasso') {
       if (g.pointsMm.length >= 3) {
         const hitIds = objects
-          .filter((o) => doesObjectIntersectLassoMm(o, g.pointsMm, graphConfig))
+          .filter((o) => !o.locked && doesObjectIntersectLassoMm(o, g.pointsMm, graphConfig))
           .map((o) => o.id);
         if (hitIds.length > 0) {
           deletePageObjects(pageId, 'Lasso erase', hitIds);
@@ -1418,7 +1446,7 @@ export function PageWorkspaceOverlay({
   const renderClickHitTarget = (obj: PageObject) => {
     if (activeTool !== 'interact' || selectionMode !== 'click' || spacePanActive) return null;
 
-    if (obj.kind === 'text') {
+    if (obj.kind === 'text' || obj.kind === 'image') {
       const pos = anchorToPageMm({ x: obj.x, y: obj.y }, obj.anchorSpace, graphConfig);
       const tl = toScreen(pos);
       const w = Math.max(24, obj.widthMm * scaleToCssPx);
@@ -1431,14 +1459,15 @@ export function PageWorkspaceOverlay({
           width={w}
           height={h}
           fill="transparent"
-          className="pointer-events-auto cursor-move"
+          className={`pointer-events-auto ${obj.locked ? 'cursor-pointer' : 'cursor-move'}`}
           onDoubleClick={(e) => {
+            if (obj.kind !== 'text' || obj.locked) return;
             e.stopPropagation();
             setSelectedObjectIds([obj.id]);
             setEditingTextId(obj.id);
           }}
           onPointerDown={(e) => {
-            if (e.button !== 0 || e.altKey) return;
+            if (e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
             e.stopPropagation();
             const rawMm = getRawPaperMm(e.clientX, e.clientY);
             if (!rawMm) return;
@@ -1471,9 +1500,9 @@ export function PageWorkspaceOverlay({
             stroke="transparent"
             strokeWidth={Math.max(14, (obj as InkStrokeObject).widthMm * scaleToCssPx + 10)}
             strokeLinecap="round"
-            className="pointer-events-auto cursor-move"
+            className={`pointer-events-auto ${obj.locked ? 'cursor-pointer' : 'cursor-move'}`}
             onPointerDown={(e) => {
-              if (e.button !== 0 || e.altKey) return;
+              if (e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
               e.stopPropagation();
               const rawMm = getRawPaperMm(e.clientX, e.clientY);
               if (!rawMm) return;
@@ -1503,9 +1532,9 @@ export function PageWorkspaceOverlay({
             y2={p2.yPx}
             stroke="transparent"
             strokeWidth={16}
-            className="pointer-events-auto cursor-move"
+            className={`pointer-events-auto ${obj.locked ? 'cursor-pointer' : 'cursor-move'}`}
             onPointerDown={(e) => {
-              if (e.button !== 0 || e.altKey) return;
+              if (e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
               e.stopPropagation();
               const rawMm = getRawPaperMm(e.clientX, e.clientY);
               if (!rawMm) return;
@@ -1524,9 +1553,9 @@ export function PageWorkspaceOverlay({
           width={Math.max(12, br.xPx - tl.xPx + 8)}
           height={Math.max(12, br.yPx - tl.yPx + 8)}
           fill="transparent"
-          className="pointer-events-auto cursor-move"
+          className={`pointer-events-auto ${obj.locked ? 'cursor-pointer' : 'cursor-move'}`}
           onPointerDown={(e) => {
-            if (e.button !== 0 || e.altKey) return;
+            if (e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
             e.stopPropagation();
             const rawMm = getRawPaperMm(e.clientX, e.clientY);
             if (!rawMm) return;
@@ -1600,70 +1629,94 @@ export function PageWorkspaceOverlay({
               y={selTopLeft.yPx}
               width={Math.max(4, selBottomRight.xPx - selTopLeft.xPx)}
               height={Math.max(4, selBottomRight.yPx - selTopLeft.yPx)}
-              fill="rgba(31, 95, 191, 0.05)"
-              stroke={palette.accent}
+              fill={allLockedSelection ? 'rgba(180, 83, 9, 0.06)' : 'rgba(31, 95, 191, 0.05)'}
+              stroke={allLockedSelection ? '#B45309' : palette.accent}
               strokeWidth={1.6}
               strokeDasharray="5 3"
-              className="pointer-events-auto cursor-move"
+              className={`pointer-events-auto ${allLockedSelection ? 'cursor-default' : 'cursor-move'}`}
               onPointerDown={(e) => {
-                if (e.button !== 0 || e.altKey) return;
+                if (e.button !== 0 || (e.buttons & 2) !== 0 || e.altKey) return;
                 e.stopPropagation();
+                if (allLockedSelection) return;
                 const rawMm = getRawPaperMm(e.clientX, e.clientY);
                 if (!rawMm) return;
                 startMoveSelection(e, rawMm, selectedObjectsOnPage);
               }}
             />
 
-            {/* Rotation stem + handle */}
-            <line
-              x1={(selTopLeft.xPx + selBottomRight.xPx) / 2}
-              y1={selTopLeft.yPx}
-              x2={(selTopLeft.xPx + selBottomRight.xPx) / 2}
-              y2={selTopLeft.yPx - 22}
-              stroke={palette.accent}
-              strokeWidth={1.4}
-              className="pointer-events-none"
-            />
-            <g
-              transform={`translate(${(selTopLeft.xPx + selBottomRight.xPx) / 2}, ${selTopLeft.yPx - 24})`}
-              className="pointer-events-auto cursor-grab active:cursor-grabbing"
-              onPointerDown={startRotateSelection}
-            >
-              <circle
-                cx={0}
-                cy={0}
-                r={10}
-                fill={palette.surfaceBg}
-                stroke={palette.accent}
-                strokeWidth={1.8}
-              />
-              <RotateCw
-                x={-7}
-                y={-7}
-                width={14}
-                height={14}
-                color={palette.accent}
+            {hasLockedSelection && (
+              <g
+                transform={`translate(${selTopLeft.xPx}, ${Math.max(4, selTopLeft.yPx - 20)})`}
                 className="pointer-events-none"
-              />
-            </g>
+              >
+                <rect x={0} y={0} width={54} height={16} rx={3} fill="#B45309" />
+                <Lock x={4} y={2.5} width={10} height={10} color="#FFFFFF" />
+                <text
+                  x={17}
+                  y={11.5}
+                  fontSize={10}
+                  fontWeight={700}
+                  fill="#FFFFFF"
+                >
+                  Locked
+                </text>
+              </g>
+            )}
 
-            {/* 8 Resize handles */}
-            {handlePositions.map((h) => (
-              <rect
-                key={h.id}
-                x={h.x - 5}
-                y={h.y - 5}
-                width={10}
-                height={10}
-                rx={1.5}
-                fill={palette.surfaceBg}
-                stroke={palette.accent}
-                strokeWidth={1.8}
-                style={{ cursor: h.cursor }}
-                className="pointer-events-auto"
-                onPointerDown={(e) => startResizeSelection(e, h.id)}
-              />
-            ))}
+            {!allLockedSelection && (
+              <>
+                {/* Rotation stem + handle */}
+                <line
+                  x1={(selTopLeft.xPx + selBottomRight.xPx) / 2}
+                  y1={selTopLeft.yPx}
+                  x2={(selTopLeft.xPx + selBottomRight.xPx) / 2}
+                  y2={selTopLeft.yPx - 22}
+                  stroke={palette.accent}
+                  strokeWidth={1.4}
+                  className="pointer-events-none"
+                />
+                <g
+                  transform={`translate(${(selTopLeft.xPx + selBottomRight.xPx) / 2}, ${selTopLeft.yPx - 24})`}
+                  className="pointer-events-auto cursor-grab active:cursor-grabbing"
+                  onPointerDown={startRotateSelection}
+                >
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={10}
+                    fill={palette.surfaceBg}
+                    stroke={palette.accent}
+                    strokeWidth={1.8}
+                  />
+                  <RotateCw
+                    x={-7}
+                    y={-7}
+                    width={14}
+                    height={14}
+                    color={palette.accent}
+                    className="pointer-events-none"
+                  />
+                </g>
+
+                {/* 8 Resize handles */}
+                {handlePositions.map((h) => (
+                  <rect
+                    key={h.id}
+                    x={h.x - 5}
+                    y={h.y - 5}
+                    width={10}
+                    height={10}
+                    rx={1.5}
+                    fill={palette.surfaceBg}
+                    stroke={palette.accent}
+                    strokeWidth={1.8}
+                    style={{ cursor: h.cursor }}
+                    className="pointer-events-auto"
+                    onPointerDown={(e) => startResizeSelection(e, h.id)}
+                  />
+                ))}
+              </>
+            )}
           </g>
         )}
 

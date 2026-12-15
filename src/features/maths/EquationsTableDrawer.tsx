@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { resolveActiveGraphPage } from '../../core/notebooks';
 import { resolveThemePalette } from '../../core/themes';
+import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import { clampFloatingDockPosition } from '../../core/workspace';
 import { useAppStore } from '../../state/useAppStore';
 import { AnalysisPanel } from './AnalysisPanel';
@@ -38,6 +39,21 @@ export function EquationsTableDrawer() {
   const setDataDrawerCollapsed = useAppStore((s) => s.setDataDrawerCollapsed);
   const setDataDrawerFloatingPos = useAppStore((s) => s.setDataDrawerFloatingPos);
   const updateDataTable = useAppStore((s) => s.updateDataTable);
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
+
+  const headerContextTrigger = useContextMenuTrigger({
+    onOpen: ({ clientX, clientY }) => {
+      openContextMenu(
+        {
+          area: 'panel-header',
+          panelId: 'equations',
+          panelTitle: 'Equations & Data Table',
+        },
+        clientX,
+        clientY,
+      );
+    },
+  });
 
   const palette = resolveThemePalette(appearance);
   const graphPage = resolveActiveGraphPage(notebook, activeGraphPageId);
@@ -96,7 +112,7 @@ export function EquationsTableDrawer() {
   };
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isFloating || e.button !== 0) return;
+    if (!isFloating || e.button !== 0 || (e.buttons & 2) !== 0) return;
     if ((e.target as HTMLElement).closest('button')) return;
     e.preventDefault();
     dragRef.current = {
@@ -224,6 +240,7 @@ export function EquationsTableDrawer() {
     >
       {/* Header */}
       <div
+        {...headerContextTrigger}
         onPointerDown={handleHeaderPointerDown}
         onPointerMove={handleHeaderPointerMove}
         onPointerUp={handleHeaderPointerUp}

@@ -29,6 +29,7 @@ import {
   type PlottedPointObject,
   type TableJoinMode,
 } from '../../core/types';
+import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import { useAppStore } from '../../state/useAppStore';
 
 interface DataTablePanelProps {
@@ -52,8 +53,32 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
   const selectedTableRowId = useAppStore((s) => s.selectedTableRowId);
   const selectedPointId = useAppStore((s) => s.selectedPointId);
   const openScaleLabWithRange = useAppStore((s) => s.openScaleLabWithRange);
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
   const hideCoordinates = useAppStore((s) => s.teaching.hideCoordinates);
   const hideSolutions = useAppStore((s) => s.teaching.hideSolutions);
+
+  const tableContextTrigger = useContextMenuTrigger({
+    onOpen: ({ clientX, clientY, target }) => {
+      if (!(target instanceof Element)) return;
+      const rowEl = target.closest('tr[data-row-id]');
+      if (!rowEl) return;
+      const rowId = rowEl.getAttribute('data-row-id');
+      const idxRaw = rowEl.getAttribute('data-row-index');
+      if (!rowId) return;
+      const rowIndex = idxRaw ? Number(idxRaw) : Math.max(0, dataTable.rows.findIndex((r) => r.id === rowId));
+      selectTableRow(graphPage.id, rowId);
+      openContextMenu(
+        {
+          area: 'data-table',
+          pageId: graphPage.id,
+          rowId,
+          rowIndex: Number.isFinite(rowIndex) ? rowIndex : 0,
+        },
+        clientX,
+        clientY,
+      );
+    },
+  });
 
   const equations = useMemo(
     () =>
@@ -848,6 +873,7 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
       {/* Editable Table (virtualised cleanly when > 60 rows so 2,000 rows scroll at 60 fps) */}
       <div
         ref={tableContainerRef}
+        {...tableContextTrigger}
         onScroll={(e) => {
           if (isVirtualised) {
             setTableScrollTop(e.currentTarget.scrollTop);
@@ -873,6 +899,9 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
               }}
             >
               <tr>
+                <th className="w-8 px-1.5 py-2 text-center font-bold" style={{ color: palette.textMuted }}>
+                  #
+                </th>
                 <th className="px-2 py-2 font-bold">X</th>
                 <th className="px-2 py-2 font-bold">Y</th>
                 <th className="px-2 py-2 font-bold">Label</th>
@@ -886,15 +915,18 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
             <tbody>
               {topSpacerPx > 0 && (
                 <tr aria-hidden="true" style={{ height: `${topSpacerPx}px` }}>
-                  <td colSpan={6} className="p-0" />
+                  <td colSpan={7} className="p-0" />
                 </tr>
               )}
-              {visibleTableRows.map((row) => {
+              {visibleTableRows.map((row, localIdx) => {
                 const isSelected = activeSelectedRowId === row.id;
                 const isUndefined = row.yNum === null || /^undefined$/i.test(row.y.trim());
+                const absoluteIdx = startRowIdx + localIdx;
                 return (
                   <tr
                     key={row.id}
+                    data-row-id={row.id}
+                    data-row-index={absoluteIdx}
                     ref={(el) => {
                       if (!isVirtualised) {
                         rowRefs.current[row.id] = el;
@@ -908,6 +940,13 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
                       backgroundColor: isSelected ? `${palette.accent}18` : 'transparent',
                     }}
                   >
+                    <td
+                      className="cursor-context-menu px-1.5 py-1 text-center text-[11px] font-bold tabular-nums select-none"
+                      style={{ color: palette.textMuted }}
+                      title="Right-click or long-press for row actions"
+                    >
+                      {absoluteIdx + 1}
+                    </td>
                     <td className="p-1">
                       {hideCoordinates ? (
                         <span
@@ -1053,7 +1092,7 @@ export function DataTablePanel({ graphPage, palette }: DataTablePanelProps) {
               })}
               {bottomSpacerPx > 0 && (
                 <tr aria-hidden="true" style={{ height: `${bottomSpacerPx}px` }}>
-                  <td colSpan={6} className="p-0" />
+                  <td colSpan={7} className="p-0" />
                 </tr>
               )}
             </tbody>

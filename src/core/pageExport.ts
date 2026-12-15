@@ -45,6 +45,7 @@ import {
   type EquationLineStyle,
   type EquationObject,
   type GraphPage,
+  type ImageObject,
   type InkStrokeObject,
   type PageObject,
   type PlottedPointObject,
@@ -594,6 +595,17 @@ function renderTextToSvg(textObj: TextObject, graphConfig?: GraphPage['config'])
   return `<g opacity="${textObj.opacity}"${rotAttr}>${parts.join('')}</g>`;
 }
 
+function renderImageToSvg(imgObj: ImageObject, graphConfig?: GraphPage['config']): string {
+  const posMm = anchorToPageMm({ x: imgObj.x, y: imgObj.y }, imgObj.anchorSpace, graphConfig);
+  const cx = posMm.xMm + imgObj.widthMm / 2;
+  const cy = posMm.yMm + imgObj.heightMm / 2;
+  const rotAttr =
+    imgObj.rotationDeg && Math.abs(imgObj.rotationDeg) > 1e-4
+      ? ` transform="rotate(${imgObj.rotationDeg.toFixed(2)} ${cx.toFixed(2)} ${cy.toFixed(2)})"`
+      : '';
+  return `<g opacity="${imgObj.opacity}"${rotAttr}><image href="${escapeXml(imgObj.dataUrl)}" x="${posMm.xMm.toFixed(3)}" y="${posMm.yMm.toFixed(3)}" width="${imgObj.widthMm.toFixed(3)}" height="${imgObj.heightMm.toFixed(3)}" preserveAspectRatio="none" /></g>`;
+}
+
 function renderInkStrokeToSvg(stroke: InkStrokeObject): string {
   const outline = getStrokeOutlineMm(stroke, true);
   if (outline.length < 3) return '';
@@ -980,6 +992,10 @@ export function exportPageToSvgString(
       shapeParts.push(
         renderTextToSvg(obj, page.kind === 'graph' ? page.config : undefined),
       );
+    } else if (obj.kind === 'image') {
+      shapeParts.push(
+        renderImageToSvg(obj, page.kind === 'graph' ? page.config : undefined),
+      );
     } else if (obj.kind === 'stroke') {
       const i = renderInkStrokeToSvg(obj);
       if (i) inkParts.push(i);
@@ -1365,6 +1381,40 @@ function drawTextOnPdfPage(
       color: hexToPdfRgb(textObj.color),
       opacity: textObj.opacity,
     });
+  });
+}
+
+async function drawImageOnPdfPage(
+  doc: PDFDocument,
+  pdfPage: PDFPage,
+  imgObj: ImageObject,
+  pageHeightMm: number,
+  graphConfig: GraphPage['config'] | undefined,
+): Promise<void> {
+  const match = /^data:([^;]+);base64,(.+)$/i.exec(imgObj.dataUrl);
+  if (!match) return;
+  const mime = match[1].toLowerCase();
+  const base64 = match[2];
+  const binStr = typeof atob === 'function' ? atob(base64) : '';
+  if (!binStr) return;
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  const embedded = mime.includes('png')
+    ? await doc.embedPng(bytes)
+    : mime.includes('jpeg') || mime.includes('jpg')
+      ? await doc.embedJpg(bytes)
+      : null;
+  if (!embedded) return;
+  const posMm = anchorToPageMm({ x: imgObj.x, y: imgObj.y }, imgObj.anchorSpace, graphConfig);
+  const botLeft = paperMmPointToPdfPoint(posMm.xMm, posMm.yMm + imgObj.heightMm, pageHeightMm);
+  pdfPage.drawImage(embedded, {
+    x: botLeft.x,
+    y: botLeft.y,
+    width: mmToPdfPoints(imgObj.widthMm),
+    height: mmToPdfPoints(imgObj.heightMm),
+    opacity: imgObj.opacity,
   });
 }
 
@@ -1872,6 +1922,8 @@ export async function exportPagesToPdfBytes(
         drawShapeOnPdfPage(pdfPage, obj, page, palette, fontItalic, fontBold);
       } else if (obj.kind === 'text') {
         drawTextOnPdfPage(pdfPage, obj, pageHeightMm, graphCfg, fontRegular);
+      } else if (obj.kind === 'image') {
+        await drawImageOnPdfPage(doc, pdfPage, obj, pageHeightMm, graphCfg);
       } else if (obj.kind === 'stroke') {
         drawInkOnPdfPage(pdfPage, obj);
       }

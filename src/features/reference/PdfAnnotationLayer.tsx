@@ -151,7 +151,7 @@ export function PdfAnnotationLayer({
   }, [annotations, pageTransform, pdfSelectedIds.length, selectedSet]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.button !== 0 || (e.buttons & 2) !== 0) return;
     if (pdfTool === 'text-select') return;
     // Do not intercept clicks inside open textboxes/sticky-notes/popovers
     const target = e.target as HTMLElement;

@@ -189,7 +189,7 @@ export function SelectionInspectorBar() {
 
         <button
           type="button"
-          onClick={copySelectedObjects}
+          onClick={() => copySelectedObjects()}
           title="Copy (Ctrl+C)"
           aria-label="Copy selection"
           className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded border px-2 text-[11px] font-bold hover:opacity-85"

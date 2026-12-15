@@ -14,7 +14,8 @@ import {
   computeTangentAndNormal,
   computeTwoPointGradient,
 } from '../../core/analysis';
-import { computeGridGeometry, mmToScreen, type GraphPoint } from '../../core/coordinates';
+import { computeGridGeometry, mmToScreen, screenToMm, type GraphPoint } from '../../core/coordinates';
+import { resolvePageContextTarget } from '../../core/contextMenu';
 import { checkPointsOutsidePage } from '../../core/dataTable';
 import { equationLineDashArray, equationToLatex, parseEquation } from '../../core/equations';
 import {
@@ -35,6 +36,7 @@ import {
 import { resolveThemePalette } from '../../core/themes';
 import type { EquationObject, GraphPage, PageObject, PlottedPointObject, ShapeObject } from '../../core/types';
 import { usePrefersReducedMotion } from '../../core/useReducedMotion';
+import { isCanvasGestureActive, useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import { useAppStore } from '../../state/useAppStore';
 import { PageInkLayers } from '../ink/PageInkLayers';
 import { VirtualInstrumentsOverlay } from '../instruments/VirtualInstrumentsOverlay';
@@ -59,6 +61,7 @@ function computeLineWidthDevPx(thicknessMm: number, scaleToDevPx: number): numbe
 
 export function GraphPageView({ page }: GraphPageViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const view = useAppStore((s) => s.views.graph);
   const size = useAppStore((s) => s.panelSizesPx.graph);
   const appearance = useAppStore((s) => s.appearance);
@@ -77,6 +80,12 @@ export function GraphPageView({ page }: GraphPageViewProps) {
   const selectedAnalysisEquationId = useAppStore((s) => s.selectedAnalysisEquationId);
   const showIntersectionsOnGraph = useAppStore((s) => s.showIntersectionsOnGraph);
   const setShowIntersectionsOnGraph = useAppStore((s) => s.setShowIntersectionsOnGraph);
+  const selectedObjectIds = useAppStore((s) => s.selectedObjectIds);
+  const setSelectedObjectIds = useAppStore((s) => s.setSelectedObjectIds);
+  const setSelectedPointId = useAppStore((s) => s.setSelectedPointId);
+  const setActivePageKind = useAppStore((s) => s.setActivePageKind);
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
+  const setLastPointerPageMm = useAppStore((s) => s.setLastPointerPageMm);
 
   // Day 12 Teaching Mode selectors & actions
   const teaching = useAppStore((s) => s.teaching);
@@ -405,12 +414,56 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     view,
   ]);
 
+  const clientToClampedPageMm = (clientX: number, clientY: number) => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    const xPx = rect ? clientX - rect.left : cssWidth * 0.5;
+    const yPx = rect ? clientY - rect.top : cssHeight * 0.5;
+    const raw = screenToMm({ xPx, yPx }, view);
+    return {
+      xMm: Math.max(0, Math.min(pageWidthMm, raw.xMm)),
+      yMm: Math.max(0, Math.min(pageHeightMm, raw.yMm)),
+    };
+  };
+
+  const contextTrigger = useContextMenuTrigger({
+    isDrawingActive: () => isCanvasGestureActive(),
+    onOpen: ({ clientX, clientY }) => {
+      const pageMm = clientToClampedPageMm(clientX, clientY);
+      setLastPointerPageMm('graph', { pageId: page.id, ...pageMm });
+      const toleranceMm = Math.max(3, 5 / Math.max(0.4, view.zoom));
+      const resolved = resolvePageContextTarget({
+        page,
+        pageMm,
+        selectedObjectIds,
+        toleranceMm,
+      });
+      if (resolved.nextSelectedObjectIds !== undefined) {
+        setSelectedObjectIds(resolved.nextSelectedObjectIds);
+      }
+      if (resolved.nextSelectedPointId !== undefined) {
+        setSelectedPointId(resolved.nextSelectedPointId);
+      }
+      setActivePageKind('graph');
+      openContextMenu(resolved.target, clientX, clientY);
+    },
+  });
+
   const animSteps = animState.active ? getAnimationStepList(animState.kind) : [];
   const totalAnimSteps = animState.active ? getAnimationStepCount(animState.kind) : 0;
   const activeAnimStepMeta = animSteps[Math.min(animSteps.length - 1, animState.stepIndex)];
 
   return (
-    <div className="relative h-full w-full overflow-hidden">
+    <div
+      ref={rootRef}
+      {...contextTrigger}
+      onPointerMove={(e) => {
+        setLastPointerPageMm('graph', {
+          pageId: page.id,
+          ...clientToClampedPageMm(e.clientX, e.clientY),
+        });
+      }}
+      className="relative h-full w-full overflow-hidden"
+    >
       {/* Layer 1: Paper and Grid Canvas */}
       <canvas
         ref={canvasRef}

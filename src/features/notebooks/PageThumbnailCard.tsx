@@ -3,6 +3,8 @@ import { ArrowDown, ArrowUp, Copy, Trash2 } from 'lucide-react';
 import { exportPageToSvgString } from '../../core/pageExport';
 import type { ThemePalette } from '../../core/themes';
 import { A4_HEIGHT_MM, A4_WIDTH_MM, type BookletPage } from '../../core/types';
+import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
+import { useAppStore } from '../../state/useAppStore';
 
 interface PageThumbnailCardProps {
   page: BookletPage;
@@ -31,6 +33,7 @@ export function PageThumbnailCard({
   onMoveDown,
   onDelete,
 }: PageThumbnailCardProps) {
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
@@ -61,8 +64,31 @@ export function PageThumbnailCard({
   ).length;
   const strokeCount = page.objects.filter((o) => o.kind === 'stroke').length;
 
+  const pageTitle =
+    page.kind === 'graph'
+      ? page.config.customTitle?.trim() || `Page ${index + 1} (Graph)`
+      : page.config.title?.trim() || `Page ${index + 1} (Ruled)`;
+
+  const cardContextTrigger = useContextMenuTrigger({
+    onOpen: ({ clientX, clientY }) => {
+      openContextMenu(
+        {
+          area: 'page-thumbnail',
+          pageId: page.id,
+          pageIndex: index,
+          pageCount: totalPages,
+          pageKind: page.kind,
+          pageTitle,
+        },
+        clientX,
+        clientY,
+      );
+    },
+  });
+
   return (
     <div
+      {...cardContextTrigger}
       className="flex flex-col rounded border p-2.5 transition-colors"
       style={{
         backgroundColor: isActive ? palette.surfaceAltBg : palette.surfaceBg,
@@ -90,7 +116,11 @@ export function PageThumbnailCard({
           </div>
           <p className="truncate text-[11px] tabular-nums" style={{ color: palette.textMuted }}>
             {Math.round(widthMm)} × {Math.round(heightMm)} mm
-            {page.kind === 'ruled' && page.config.title ? ` · ${page.config.title}` : ''}
+            {page.kind === 'graph' && page.config.customTitle
+              ? ` · ${page.config.customTitle}`
+              : page.kind === 'ruled' && page.config.title
+                ? ` · ${page.config.title}`
+                : ''}
           </p>
         </div>
       </div>

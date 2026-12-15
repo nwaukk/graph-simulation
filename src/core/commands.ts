@@ -8,6 +8,7 @@ import type {
   EquationObject,
   GraphPageConfig,
   GridSettings,
+  ImageObject,
   InkStrokeObject,
   Notebook,
   PageObject,
@@ -396,10 +397,15 @@ function cloneEquation(eq: EquationObject): EquationObject {
   return { ...eq };
 }
 
+function cloneImage(img: ImageObject): ImageObject {
+  return { ...img };
+}
+
 export function clonePageObject(obj: PageObject): PageObject {
   if (obj.kind === 'stroke') return cloneStroke(obj);
   if (obj.kind === 'shape') return cloneShape(obj);
   if (obj.kind === 'text') return cloneText(obj);
+  if (obj.kind === 'image') return cloneImage(obj);
   if (obj.kind === 'equation') return cloneEquation(obj);
   return { ...obj };
 }
@@ -790,6 +796,92 @@ export function createUpdateDataTableCommand(
     timestamp: new Date().toISOString(),
     execute: (notebook) => applyTableAndPoints(notebook, nextCopy, nextPts),
     undo: (notebook) => applyTableAndPoints(notebook, prevCopy, prevPts),
+  };
+}
+
+export function createClearPageCommand(
+  pageId: string,
+  prevObjects: ReadonlyArray<PageObject>,
+  prevDataTable?: DataTableState,
+  label = 'Clear page',
+): NotebookCommand {
+  const prevCopy = prevObjects.map(clonePageObject);
+  const prevTableCopy = prevDataTable ? cloneDataTableState(prevDataTable) : undefined;
+  return {
+    id: makeCommandId('cmd-clr-page'),
+    label,
+    timestamp: new Date().toISOString(),
+    execute: (notebook) => ({
+      ...notebook,
+      updatedAt: new Date().toISOString(),
+      pages: notebook.pages.map((page) => {
+        if (page.id !== pageId) return page;
+        if (page.kind === 'graph') {
+          return {
+            ...page,
+            objects: [],
+            dataTable: prevTableCopy
+              ? { ...cloneDataTableState(prevTableCopy), rows: [] }
+              : page.dataTable,
+          };
+        }
+        return {
+          ...page,
+          objects: [],
+        };
+      }),
+    }),
+    undo: (notebook) => ({
+      ...notebook,
+      updatedAt: new Date().toISOString(),
+      pages: notebook.pages.map((page) => {
+        if (page.id !== pageId) return page;
+        if (page.kind === 'graph') {
+          return {
+            ...page,
+            objects: prevCopy.map(clonePageObject),
+            dataTable: prevTableCopy ? cloneDataTableState(prevTableCopy) : page.dataTable,
+          };
+        }
+        return {
+          ...page,
+          objects: prevCopy.map(clonePageObject),
+        };
+      }),
+    }),
+  };
+}
+
+export function createRenamePageCommand(
+  pageId: string,
+  prevTitle: string,
+  nextTitle: string,
+): NotebookCommand {
+  const cleanPrev = prevTitle;
+  const cleanNext = nextTitle.trim();
+  const applyTitle = (notebook: Notebook, title: string): Notebook => ({
+    ...notebook,
+    updatedAt: new Date().toISOString(),
+    pages: notebook.pages.map((page) => {
+      if (page.id !== pageId) return page;
+      if (page.kind === 'ruled') {
+        return {
+          ...page,
+          config: { ...page.config, title },
+        };
+      }
+      return {
+        ...page,
+        config: { ...page.config, customTitle: title || undefined },
+      };
+    }),
+  });
+  return {
+    id: makeCommandId('cmd-rename-page'),
+    label: `Rename page`,
+    timestamp: new Date().toISOString(),
+    execute: (notebook) => applyTitle(notebook, cleanNext),
+    undo: (notebook) => applyTitle(notebook, cleanPrev),
   };
 }
 

@@ -8,6 +8,10 @@ import {
   shouldAcceptInkPointer,
 } from '../../core/ink';
 import type { ThemePalette } from '../../core/themes';
+import {
+  markCanvasGestureEnd,
+  markCanvasGestureStart,
+} from '../../core/useContextMenuTrigger';
 import type {
   InkStrokeObject,
   InkStrokePoint,
@@ -346,8 +350,8 @@ export function PageInkLayers({
     setActivePageKind(panelId);
     if (!isInkToolActive) return;
 
-    // Ignore secondary buttons / alt-pan
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // Ignore secondary buttons / stylus barrel button / alt-pan
+    if (e.button !== 0 || (e.buttons & 2) !== 0) return;
     if (e.altKey) return;
 
     // Let 2nd finger multi-touch bubble to PaperViewport for pinch zoom
@@ -395,6 +399,7 @@ export function PageInkLayers({
         workingStrokes: firstPass.nextStrokes,
         changed: firstPass.changed,
       };
+      markCanvasGestureStart();
       if (firstPass.changed) {
         setErasePreviewStrokes(firstPass.nextStrokes);
       }
@@ -433,6 +438,7 @@ export function PageInkLayers({
       hasHardwarePressure,
       points: [firstPoint],
     };
+    markCanvasGestureStart();
     setLiveRenderTick((t) => t + 1);
   };
 
@@ -542,6 +548,7 @@ export function PageInkLayers({
     }
 
     activeGestureRef.current = null;
+    markCanvasGestureEnd();
 
     if (gesture.mode === 'erase') {
       const finalStrokes = gesture.workingStrokes;

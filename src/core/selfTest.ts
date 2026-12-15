@@ -11,7 +11,9 @@ import {
   createAddInkStrokeCommand,
   createAddPageObjectsCommand,
   createAddPointCommand,
+  createClearPageCommand,
   createDeletePageObjectsCommand,
+  createRenamePageCommand,
   createReplacePageStrokesCommand,
   createUpdateDataTableCommand,
   createUpdateGraphConfigCommand,
@@ -20,6 +22,12 @@ import {
   redoNextCommand,
   undoLastCommand,
 } from './commands';
+import {
+  buildContextMenuItems,
+  computeContextMenuPosition,
+  hitTestEquationCurveMm,
+  resolvePageContextTarget,
+} from './contextMenu';
 import {
   buildSyncedTablePlottedPoints,
   checkPointsOutsidePage,
@@ -126,6 +134,12 @@ import {
   GRAPH_MAJOR_STEP_MM,
   GRAPH_MIDDLE_STEP_MM,
   GRAPH_MINOR_STEP_MM,
+  type EquationObject,
+  type GraphPage,
+  type ImageObject,
+  type PlottedPointObject,
+  type RuledPage,
+  type ShapeObject,
 } from './types';
 import { clampFloatingDockPosition } from './workspace';
 import {
@@ -2840,6 +2854,421 @@ export function runSelfTests(): SelfTestSuiteResult {
       passed: allPopoversInside && phoneSheetOk,
       expected: 'All 16 edge/corner scenarios stay inside viewport margins; phone (<640px) opens bottom sheet',
       actual: `allInside=${allPopoversInside}, phoneSheet=${phoneSheetOk} (${phoneSheet.mode}, w=${phoneSheet.width}, maxH=${phoneSheet.maxHeight})`,
+    });
+  }
+
+  // 52. Context Menus: All 9 area menus obey section order, disabled/omission rules, and corner clamping
+  {
+    const nb = createDefaultNotebook('2026-12-15T00:00:00.000Z');
+    const gp = nb.pages[0];
+    const rp = nb.pages[1];
+    if (!gp || gp.kind !== 'graph' || !rp || rp.kind !== 'ruled') {
+      throw new Error('Expected default graph and ruled pages');
+    }
+
+    const sampleEq: EquationObject = {
+      id: 'eq-ctx-1',
+      kind: 'equation',
+      zIndex: 1,
+      createdAt: '2026-12-15T00:00:00.000Z',
+      expression: 'y = 2x + 1',
+      label: 'L1',
+      color: '#0072B2',
+      lineStyle: 'solid',
+      visible: true,
+      angleUnit: 'deg',
+      showLegend: true,
+    };
+    const samplePt: PlottedPointObject = {
+      id: 'pt-ctx-1',
+      kind: 'point',
+      zIndex: 2,
+      createdAt: '2026-12-15T00:00:00.000Z',
+      x: 1,
+      y: 3,
+      label: 'A',
+      marker: 'cross',
+      color: '#0072B2',
+      showCoordinates: true,
+    };
+    const sampleRect: ShapeObject = {
+      id: 'shp-ctx-1',
+      kind: 'shape',
+      zIndex: 3,
+      createdAt: '2026-12-15T00:00:00.000Z',
+      shapeType: 'rectangle',
+      anchorSpace: 'paper',
+      points: [
+        { x: 30, y: 40 },
+        { x: 60, y: 60 },
+      ],
+      strokeColor: '#1F5FBF',
+      strokeWidthMm: 0.6,
+      dashStyle: 'solid',
+      opacity: 1,
+    };
+
+    const gpWithObjs: GraphPage = { ...gp, objects: [sampleEq, samplePt, sampleRect] };
+    const rpWithObj: RuledPage = { ...rp, objects: [sampleRect] };
+
+    const checkSectionOrder = (items: ReturnType<typeof buildContextMenuItems>) => {
+      const rank = { clipboard: 0, area: 1, destructive: 2 };
+      for (let i = 1; i < items.length; i++) {
+        if (rank[items[i].section] < rank[items[i - 1].section]) return false;
+      }
+      return true;
+    };
+
+    const baseCtx = {
+      page: gpWithObjs,
+      hasObjectClipboard: false,
+      hasTableClipboard: false,
+      hideCoordinates: false,
+      hideSolutions: false,
+      analysisVisibleForEquationId: null,
+      pointHasProjection: false,
+      dataTableRowHasContent: true,
+      referenceCanRotate: true,
+      dockPosition: 'left' as const,
+      panelIsMaximised: false,
+      panelCanHide: true,
+    };
+
+    const graphEmptyItems = buildContextMenuItems(
+      { area: 'graph-empty', pageId: gp.id, pageMm: { xMm: 20, yMm: 20 }, graphPt: { x: 0, y: 0 } },
+      baseCtx,
+    );
+    const pointItems = buildContextMenuItems(
+      { area: 'plotted-point', pageId: gp.id, pointId: samplePt.id, pageMm: { xMm: 100, yMm: 100 } },
+      baseCtx,
+    );
+    const curveItems = buildContextMenuItems(
+      { area: 'graph-curve', pageId: gp.id, equationId: sampleEq.id, graphX: 1, graphY: 3, pageMm: { xMm: 100, yMm: 100 } },
+      baseCtx,
+    );
+    const drawnGraphItems = buildContextMenuItems(
+      { area: 'drawn-object', pageId: gp.id, pageKind: 'graph', objectIds: [sampleRect.id], pageMm: { xMm: 45, yMm: 50 } },
+      baseCtx,
+    );
+    const drawnRuledItems = buildContextMenuItems(
+      { area: 'drawn-object', pageId: rp.id, pageKind: 'ruled', objectIds: [sampleRect.id], pageMm: { xMm: 45, yMm: 50 } },
+      { ...baseCtx, page: rpWithObj },
+    );
+    const ruledEmptyItems = buildContextMenuItems(
+      { area: 'ruled-empty', pageId: rp.id, pageMm: { xMm: 50, yMm: 80 } },
+      { ...baseCtx, page: rpWithObj },
+    );
+    const tableItems = buildContextMenuItems(
+      { area: 'data-table', pageId: gp.id, rowId: 'r-1', rowIndex: 0 },
+      baseCtx,
+    );
+    const refItems = buildContextMenuItems(
+      { area: 'reference', pageNumber: 1, pdfPoint: { x: 100, y: 100 }, selectedText: '' },
+      baseCtx,
+    );
+    const thumbItems = buildContextMenuItems(
+      { area: 'page-thumbnail', pageId: gp.id, pageIndex: 0, pageCount: 2, pageKind: 'graph', pageTitle: 'Page 1' },
+      baseCtx,
+    );
+    const panelItems = buildContextMenuItems(
+      { area: 'panel-header', panelId: 'graph', panelTitle: 'Graph page' },
+      baseCtx,
+    );
+    const dockItems = buildContextMenuItems({ area: 'tool-dock' }, baseCtx);
+
+    const allOrdered = [
+      graphEmptyItems,
+      pointItems,
+      curveItems,
+      drawnGraphItems,
+      drawnRuledItems,
+      ruledEmptyItems,
+      tableItems,
+      refItems,
+      thumbItems,
+      panelItems,
+      dockItems,
+    ].every(checkSectionOrder);
+
+    // Disabled rules: paste disabled when empty, copy selected text disabled when selection empty
+    const pasteEmptyDisabled = graphEmptyItems.some(
+      (i) => i.kind === 'action' && i.id === 'paste-here' && i.disabled === true,
+    );
+    const refCopyDisabled = refItems.some(
+      (i) => i.kind === 'action' && i.id === 'ref-copy-text' && i.disabled === true,
+    );
+
+    // Omission rules: Anchor to Paper/Graph present on Graph page, omitted on Ruled page
+    const graphHasAnchor = drawnGraphItems.some((i) => i.id === 'toggle-anchor-space');
+    const ruledOmitsAnchor = !drawnRuledItems.some((i) => i.id === 'toggle-anchor-space');
+    const moveUpDisabledOnFirst = thumbItems.some(
+      (i) => i.kind === 'action' && i.id === 'thumb-move-up' && i.disabled === true,
+    );
+
+    // Viewport clamping across all 4 corners at 360px, 1366px, and 3440px
+    let allCornersInside = true;
+    const vps = [
+      { w: 360, h: 640 },
+      { w: 1366, h: 768 },
+      { w: 3440, h: 1440 },
+    ];
+    for (const vp of vps) {
+      const anchors = [
+        { x: 2, y: 2 },
+        { x: vp.w - 2, y: 2 },
+        { x: 2, y: vp.h - 2 },
+        { x: vp.w - 2, y: vp.h - 2 },
+      ];
+      for (const a of anchors) {
+        const box = computeContextMenuPosition({
+          anchorX: a.x,
+          anchorY: a.y,
+          menuWidth: 268,
+          menuHeight: 360,
+          viewportWidth: vp.w,
+          viewportHeight: vp.h,
+        });
+        if (
+          box.left < 8 ||
+          box.top < 8 ||
+          box.left + box.width > vp.w - 8 ||
+          box.top + Math.min(360, box.maxHeight) > vp.h - 8
+        ) {
+          allCornersInside = false;
+        }
+      }
+    }
+
+    const passed =
+      allOrdered &&
+      pasteEmptyDisabled &&
+      refCopyDisabled &&
+      graphHasAnchor &&
+      ruledOmitsAnchor &&
+      moveUpDisabledOnFirst &&
+      allCornersInside;
+
+    cases.push({
+      id: 'context-menus-areas-order-clamping',
+      name: 'All 9 context menus obey Clipboard -> Area -> Destructive order, grey/omit rules, and stay inside all 4 screen corners',
+      passed,
+      expected: 'All 11 variants ordered; disabled/omission rules pass; 12 corner positions fit inside margins',
+      actual: `ordered=${allOrdered}, pasteDisabled=${pasteEmptyDisabled}, refCopyDisabled=${refCopyDisabled}, anchorGraph=${graphHasAnchor}, anchorOmitRuled=${ruledOmitsAnchor}, corners=${allCornersInside}`,
+    });
+  }
+
+  // 53. Context Menus: Target resolution, selection preservation, undoable Clear/Rename/Cut/Lock & ImageObject geometry
+  {
+    const nb = createDefaultNotebook('2026-12-15T00:00:00.000Z');
+    const gp = nb.pages[0];
+    const rp = nb.pages[1];
+    if (!gp || gp.kind !== 'graph' || !rp || rp.kind !== 'ruled') {
+      throw new Error('Expected graph and ruled pages');
+    }
+
+    const ptMm = graphToMm(
+      { x: 1, y: 3 },
+      {
+        originXmm: gp.config.originMm.x,
+        originYmm: gp.config.originMm.y,
+        scaleX: gp.config.scaleX,
+        scaleY: gp.config.scaleY,
+      },
+    );
+    const ptPageMm = gridMmToPageMm(ptMm, gp.config.gridOffsetXmm, gp.config.gridOffsetYmm);
+
+    const eqObj: EquationObject = {
+      id: 'eq-hit-1',
+      kind: 'equation',
+      zIndex: 1,
+      createdAt: '2026-12-15T00:00:00.000Z',
+      expression: 'y = 2x + 1',
+      label: '',
+      color: '#0072B2',
+      lineStyle: 'solid',
+      visible: true,
+      angleUnit: 'deg',
+      showLegend: true,
+    };
+    const ptObj: PlottedPointObject = {
+      id: 'pt-hit-1',
+      kind: 'point',
+      zIndex: 2,
+      createdAt: '2026-12-15T00:00:00.000Z',
+      x: 1,
+      y: 3,
+      label: 'P',
+      marker: 'cross',
+      color: '#0072B2',
+      showCoordinates: true,
+    };
+    const strokeA = {
+      id: 'stk-grp-a',
+      groupId: 'grp-1',
+      kind: 'stroke' as const,
+      zIndex: 3,
+      createdAt: '2026-12-15T00:00:00.000Z',
+      tool: 'pen' as const,
+      penStyle: 'fountain' as const,
+      color: '#1B2A4A',
+      opacity: 1,
+      widthMm: 0.6,
+      locked: true,
+      points: [
+        { xMm: 20, yMm: 20, pressure: 0.5 },
+        { xMm: 35, yMm: 20, pressure: 0.5 },
+      ],
+    };
+    const strokeB = {
+      id: 'stk-grp-b',
+      groupId: 'grp-1',
+      kind: 'stroke' as const,
+      zIndex: 4,
+      createdAt: '2026-12-15T00:00:00.000Z',
+      tool: 'pen' as const,
+      penStyle: 'fountain' as const,
+      color: '#1B2A4A',
+      opacity: 1,
+      widthMm: 0.6,
+      points: [
+        { xMm: 20, yMm: 30, pressure: 0.5 },
+        { xMm: 35, yMm: 30, pressure: 0.5 },
+      ],
+    };
+    const imgObj: ImageObject = {
+      id: 'img-1',
+      kind: 'image',
+      zIndex: 5,
+      createdAt: '2026-12-15T00:00:00.000Z',
+      anchorSpace: 'paper',
+      x: 50,
+      y: 70,
+      widthMm: 40,
+      heightMm: 25,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      mimeType: 'image/png',
+      naturalWidth: 40,
+      naturalHeight: 25,
+      opacity: 1,
+    };
+
+    const testGp: GraphPage = { ...gp, objects: [eqObj, ptObj, strokeA, strokeB, imgObj] };
+
+    // Right-click unselected grouped stroke -> selects whole group [stk-grp-a, stk-grp-b]
+    const hitGroupRes = resolvePageContextTarget({
+      page: testGp,
+      pageMm: { xMm: 25, yMm: 20 },
+      selectedObjectIds: [],
+      toleranceMm: 3.5,
+    });
+    const groupAutoSelected =
+      hitGroupRes.target.area === 'drawn-object' &&
+      hitGroupRes.nextSelectedObjectIds?.length === 2 &&
+      hitGroupRes.nextSelectedObjectIds.includes(strokeA.id) &&
+      hitGroupRes.nextSelectedObjectIds.includes(strokeB.id);
+
+    // Right-click inside existing multi-selection [stk-grp-a, img-1] -> preserves whole selection
+    const preserveRes = resolvePageContextTarget({
+      page: testGp,
+      pageMm: { xMm: 60, yMm: 80 },
+      selectedObjectIds: [strokeA.id, imgObj.id],
+      toleranceMm: 3.5,
+    });
+    const preservesSelection =
+      preserveRes.target.area === 'drawn-object' &&
+      preserveRes.nextSelectedObjectIds === undefined &&
+      preserveRes.target.objectIds.length === 2;
+
+    // Hit point vs curve (line at (0,1) -> offset at x=0, y=1)
+    const hitPtRes = resolvePageContextTarget({
+      page: testGp,
+      pageMm: ptPageMm,
+      selectedObjectIds: [],
+      toleranceMm: 3.5,
+    });
+    const zeroMm = gridMmToPageMm(
+      graphToMm(
+        { x: 0, y: 1 },
+        {
+          originXmm: gp.config.originMm.x,
+          originYmm: gp.config.originMm.y,
+          scaleX: gp.config.scaleX,
+          scaleY: gp.config.scaleY,
+        },
+      ),
+      gp.config.gridOffsetXmm,
+      gp.config.gridOffsetYmm,
+    );
+    const curveHit = hitTestEquationCurveMm(testGp, zeroMm, 3.5);
+    const hitPointAndCurveOk =
+      hitPtRes.target.area === 'plotted-point' && curveHit?.equation.id === eqObj.id;
+
+    // Locked stroke cannot be erased
+    const lockedErase = applyEraserToStrokesMm(
+      [strokeA, strokeB],
+      [{ xMm: 25, yMm: 20 }],
+      'stroke',
+      4,
+      () => 'unused',
+    );
+    const lockProtectsStroke = lockedErase.nextStrokes.some((s) => s.id === strokeA.id);
+
+    // ImageObject geometry + SVG export
+    const imgMoved = translateObjectMm(imgObj, 10, -5, gp.config);
+    const imgBounds = getObjectBoundsMm(imgMoved, gp.config);
+    const imgHit = hitTestObjectMm(imgObj, { xMm: 70, yMm: 82 }, 2, gp.config);
+    const svgWithImg = exportPageToSvgString({ ...testGp, objects: [imgObj] }, {
+      palette: resolveThemePalette(createDefaultAppearance()),
+    });
+    const imgOk =
+      imgHit &&
+      imgBounds !== null &&
+      approxEqual(imgBounds.minX, 60, 1e-4) &&
+      approxEqual(imgBounds.minY, 65, 1e-4) &&
+      svgWithImg.includes('<image');
+
+    // Clear page & Rename page commands undo/redo
+    let hist = {
+      notebook: {
+        ...nb,
+        pages: [
+          testGp,
+          { ...rp, objects: [strokeB] },
+        ],
+      },
+      undoStack: [],
+      redoStack: [],
+    } as ReturnType<typeof applyCommand>;
+
+    hist = applyCommand(hist, createClearPageCommand(rp.id, [strokeB], undefined, 'Clear page'));
+    const clearedOk = hist.notebook.pages[1].objects.length === 0;
+    hist = undoLastCommand(hist);
+    const undoClearOk = hist.notebook.pages[1].objects.length === 1;
+
+    hist = applyCommand(hist, createRenamePageCommand(gp.id, '', 'Quadratic Investigation'));
+    const gpRenamed = hist.notebook.pages[0];
+    const renameOk = gpRenamed.kind === 'graph' && gpRenamed.config.customTitle === 'Quadratic Investigation';
+    hist = undoLastCommand(hist);
+    const gpUnrenamed = hist.notebook.pages[0];
+    const undoRenameOk = gpUnrenamed.kind === 'graph' && (gpUnrenamed.config.customTitle ?? '') === '';
+
+    const passed =
+      groupAutoSelected &&
+      preservesSelection &&
+      hitPointAndCurveOk &&
+      lockProtectsStroke &&
+      imgOk &&
+      clearedOk &&
+      undoClearOk &&
+      renameOk &&
+      undoRenameOk;
+
+    cases.push({
+      id: 'context-menus-resolution-undo-lock-image',
+      name: 'Right-click target resolution selects groups/preserves multi-selection, Lock blocks erase, ImageObject & Clear/Rename undo cleanly',
+      passed,
+      expected: 'Group select & multi-select preserve; point/curve hit; lock skips erase; ImageObject + Clear/Rename undo ok',
+      actual: `grp=${groupAutoSelected}, keepSel=${preservesSelection}, hitPtCurve=${hitPointAndCurveOk}, lock=${lockProtectsStroke}, img=${imgOk}, clearUndo=${clearedOk && undoClearOk}, renameUndo=${renameOk && undoRenameOk}`,
     });
   }
 

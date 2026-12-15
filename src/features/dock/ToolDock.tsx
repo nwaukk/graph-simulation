@@ -21,6 +21,7 @@ import {
 import { CatalogIcon } from '../../core/catalogIcons';
 import { computeAnchoredMenuRect, type ComputedMenuLayout } from '../../core/menuPositioning';
 import { resolveThemePalette } from '../../core/themes';
+import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import {
   MAX_PINNED_TOOLS,
   findDockToolById,
@@ -73,6 +74,20 @@ export function ToolDock({ slot }: ToolDockProps) {
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
   const zoomPanelByFactor = useAppStore((s) => s.zoomPanelByFactor);
+  const openContextMenu = useAppStore((s) => s.openContextMenu);
+
+  const dockContextTrigger = useContextMenuTrigger({
+    onOpen: ({ clientX, clientY, target, source }) => {
+      if (
+        source === 'touch' &&
+        target instanceof Element &&
+        target.closest('[data-dock-group-btn="true"]')
+      ) {
+        return;
+      }
+      openContextMenu({ area: 'tool-dock' }, clientX, clientY);
+    },
+  });
   const fitPanelPage = useAppStore((s) => s.fitPanelPage);
   const setDockPosition = useAppStore((s) => s.setDockPosition);
   const setDockOrientation = useAppStore((s) => s.setDockOrientation);
@@ -330,6 +345,7 @@ export function ToolDock({ slot }: ToolDockProps) {
   };
 
   const handleGripPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || (e.buttons & 2) !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const rect = dockRef.current?.getBoundingClientRect();
@@ -908,6 +924,7 @@ export function ToolDock({ slot }: ToolDockProps) {
     return (
       <div
         ref={dockRef}
+        {...dockContextTrigger}
         data-menu-portal="true"
         role="toolbar"
         aria-label="Collapsed tool dock"
@@ -967,6 +984,7 @@ export function ToolDock({ slot }: ToolDockProps) {
     <>
       <div
         ref={dockRef}
+        {...dockContextTrigger}
         role="toolbar"
         aria-label="Drawing and maths tool dock"
         aria-orientation={isHorizontal ? 'horizontal' : 'vertical'}
@@ -1189,8 +1207,10 @@ export function ToolDock({ slot }: ToolDockProps) {
               >
                 <button
                   type="button"
+                  data-dock-group-btn="true"
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    if (e.button !== 0 || (e.buttons & 2) !== 0) return;
                     longPressFiredRef.current = false;
                     clearLongPressTimer();
                     longPressTimerRef.current = window.setTimeout(() => {

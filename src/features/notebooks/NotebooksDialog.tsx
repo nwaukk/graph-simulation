@@ -89,6 +89,8 @@ export function NotebooksDialog() {
     setRenamingId(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        const st = useAppStore.getState();
+        if (st.contextMenu || st.confirmDialog || st.pageRenameModal) return;
         setActiveModal('none');
       }
     };

@@ -71,6 +71,7 @@ export interface PageObjectBase {
   kind: string;
   zIndex: number;
   createdAt: string;
+  locked?: boolean;
 }
 
 export type PenNibStyle = 'fountain' | 'ballpoint';
@@ -188,6 +189,22 @@ export interface TextObject extends PageObjectBase {
   opacity: number;
 }
 
+export interface ImageObject extends PageObjectBase {
+  kind: 'image';
+  groupId?: string;
+  anchorSpace: AnchorSpace;
+  x: number;
+  y: number;
+  widthMm: number;
+  heightMm: number;
+  rotationDeg?: number;
+  dataUrl: string;
+  mimeType: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  opacity: number;
+}
+
 export type InequalityShadeMode = 'required' | 'unwanted';
 
 export type GraphFamilyId =
@@ -265,6 +282,7 @@ export type PageObject =
   | InkStrokeObject
   | ShapeObject
   | TextObject
+  | ImageObject
   | EquationObject
   | UnknownPageObject;
 
@@ -293,6 +311,7 @@ export interface GraphPageConfig {
   showAxes: boolean;
   showTickNumbers?: boolean;
   scaleHeaderText?: string;
+  customTitle?: string;
   paperBg?: string;
   gridSettings: GridSettings;
 }

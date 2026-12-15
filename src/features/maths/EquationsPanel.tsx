@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -197,6 +197,8 @@ export function EquationsPanel({
   const updateEquation = useAppStore((s) => s.updateEquation);
   const deleteEquation = useAppStore((s) => s.deleteEquation);
   const openAnalysisForEquation = useAppStore((s) => s.openAnalysisForEquation);
+  const editingEquationId = useAppStore((s) => s.editingEquationId);
+  const setEditingEquationId = useAppStore((s) => s.setEditingEquationId);
   const hideSolutions = useAppStore((s) => s.teaching.hideSolutions);
 
   const equations = useMemo(
@@ -444,6 +446,19 @@ export function EquationsPanel({
     setEditAngleUnit(eq.angleUnit);
     setEditError(null);
   };
+
+  useEffect(() => {
+    if (!editingEquationId) return;
+    const target = equations.find((eq) => eq.id === editingEquationId);
+    if (target) {
+      setEditingId(target.id);
+      setEditExpr(target.expression);
+      setEditLabel(target.label);
+      setEditAngleUnit(target.angleUnit);
+      setEditError(null);
+      setEditingEquationId(null);
+    }
+  }, [editingEquationId, equations, setEditingEquationId]);
 
   const saveEdit = (eq: EquationObject) => {
     const parsed = parseEquation(editExpr, editAngleUnit);
