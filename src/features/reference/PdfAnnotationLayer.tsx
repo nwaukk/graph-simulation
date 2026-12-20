@@ -63,6 +63,7 @@ export function PdfAnnotationLayer({
   const pdfHighlighterColor = useAppStore((s) => s.pdfHighlighterColor);
   const pdfStickyColor = useAppStore((s) => s.pdfStickyColor);
   const pdfStrokeWidthPt = useAppStore((s) => s.pdfStrokeWidthPt);
+  const pdfStrokeOpacity = useAppStore((s) => s.pdfStrokeOpacity);
   const pdfFontSizePt = useAppStore((s) => s.pdfFontSizePt);
   const pdfSelectedIds = useAppStore((s) => s.pdfSelectedAnnotationIds);
   const pdfActiveCommentId = useAppStore((s) => s.pdfActiveCommentId);
@@ -152,7 +153,7 @@ export function PdfAnnotationLayer({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || (e.buttons & 2) !== 0) return;
-    if (pdfTool === 'text-select') return;
+    if (pdfTool === 'text-select' || pdfTool === 'hand') return;
     // Do not intercept clicks inside open textboxes/sticky-notes/popovers
     const target = e.target as HTMLElement;
     if (target.closest('[data-pdf-interactive="true"]')) return;
@@ -330,7 +331,12 @@ export function PdfAnnotationLayer({
             : pdfTool === 'pencil'
               ? Math.max(1.2, pdfStrokeWidthPt * 0.72)
               : pdfStrokeWidthPt,
-        opacity: pdfTool === 'highlighter' ? 0.34 : pdfTool === 'pencil' ? 0.76 : 0.98,
+        opacity:
+          pdfTool === 'highlighter'
+            ? 0.34
+            : pdfTool === 'pencil'
+              ? Math.max(0.15, Number((pdfStrokeOpacity * 0.78).toFixed(2)))
+              : Math.max(0.15, Math.min(1, pdfStrokeOpacity)),
       };
       setDraftStroke(stroke);
       dragSessionRef.current = {
@@ -534,7 +540,7 @@ export function PdfAnnotationLayer({
   };
 
   const cursorClass =
-    pdfTool === 'text-select'
+    pdfTool === 'text-select' || pdfTool === 'hand'
       ? 'pointer-events-none'
       : pdfTool === 'select'
         ? 'cursor-default'
@@ -762,7 +768,7 @@ export function PdfAnnotationLayer({
                 width: `${annot.widthPt}px`,
                 transformOrigin: 'top left',
                 transform: `scale(${zoom}) rotate(${relRot}deg)`,
-                pointerEvents: pdfTool === 'text-select' ? 'none' : 'auto',
+                pointerEvents: pdfTool === 'text-select' || pdfTool === 'hand' ? 'none' : 'auto',
               }}
             >
               {isEditing ? (

@@ -112,6 +112,7 @@ export interface InkToolSettings {
   penStyle: PenNibStyle;
   penColor: string;
   penWidthMm: number;
+  penOpacity?: number;
   highlighterColor: string;
   highlighterWidthMm: number;
   eraserMode: EraserMode;
@@ -365,6 +366,7 @@ export type PdfFitMode = 'custom' | 'fit-page' | 'fit-width';
 
 export type PdfAnnotationTool =
   | 'select'
+  | 'hand'
   | 'text-select'
   | 'lasso'
   | 'pen'

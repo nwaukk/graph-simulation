@@ -8,6 +8,7 @@ import {
   Eraser,
   FileText,
   FolderOpen,
+  Hand,
   Highlighter,
   Lasso,
   Lock,
@@ -23,6 +24,7 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  Rows3,
   Search,
   Sparkles,
   Square,
@@ -52,8 +54,14 @@ import type {
   PdfShapeSubKind,
 } from '../../core/types';
 import { isCanvasGestureActive, useContextMenuTrigger } from '../../core/useContextMenuTrigger';
-import type { ReferenceLayoutMode } from '../../core/workspace';
+import {
+  getViewPanelPrefs,
+  resolveActiveWorkspaceView,
+  type ReferenceLayoutMode,
+} from '../../core/workspace';
+import { CollapsibleSidePanel } from '../../components/CollapsibleSidePanel';
 import { useAppStore } from '../../state/useAppStore';
+import { ContinuousPdfPageItem } from './ContinuousPdfPageItem';
 import { PdfAnnotationLayer } from './PdfAnnotationLayer';
 import {
   convertImageBytesToPng,
@@ -229,10 +237,19 @@ export function ReferenceWorkspacePanel({
   const undoPdfAnnotation = useAppStore((s) => s.undoPdfAnnotation);
   const redoPdfAnnotation = useAppStore((s) => s.redoPdfAnnotation);
   const openContextMenu = useAppStore((s) => s.openContextMenu);
+  const referenceExportRequestNonce = useAppStore((s) => s.referenceExportRequestNonce);
+  const updateViewPanelPrefs = useAppStore((s) => s.updateViewPanelPrefs);
+  const setReferenceScrollMode = useAppStore((s) => s.setReferenceScrollMode);
 
   const palette = resolveThemePalette(appearance);
+  const activeView = resolveActiveWorkspaceView(layout);
+  const isFullReferenceView = activeView === 'reference';
+  const refPanelPrefs = getViewPanelPrefs(layout, 'reference');
+  const scrollMode = layout.referenceScrollMode ?? 'single';
   const activeRefLayout = layout.referenceLayout ?? 'pdf-left';
   const isAnnotateLayout = activeRefLayout === 'pdf-annotate';
+  const lastExportNonceRef = useRef(referenceExportRequestNonce);
+  const handPanRef = useRef<{ startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -832,6 +849,17 @@ export function ReferenceWorkspacePanel({
     }
   };
 
+  useEffect(() => {
+    if (referenceExportRequestNonce !== lastExportNonceRef.current) {
+      lastExportNonceRef.current = referenceExportRequestNonce;
+      if (referenceDoc && referenceBytes) {
+        void handleExportPdf();
+      } else {
+        setExportNote('Open a PDF or image before exporting an annotated PDF.');
+      }
+    }
+  }, [referenceExportRequestNonce]);
+
   const currentPageAnnotations = useMemo(() => {
     if (!referenceDoc) return [];
     return referenceDoc.annotations.filter((a) => a.pageNumber === referenceDoc.currentPage);
@@ -1103,13 +1131,66 @@ export function ReferenceWorkspacePanel({
               {referenceDoc.sourceKind === 'pdf' && (
                 <button
                   type="button"
-                  onClick={() => setSearchOpen((p) => !p)}
-                  aria-pressed={searchOpen}
+                  onClick={() =>
+                    setReferenceScrollMode(scrollMode === 'continuous' ? 'single' : 'continuous')
+                  }
+                  aria-pressed={scrollMode === 'continuous'}
+                  title={
+                    scrollMode === 'continuous'
+                      ? 'Switch to single page view'
+                      : 'Switch to continuous scroll'
+                  }
+                  aria-label={
+                    scrollMode === 'continuous'
+                      ? 'Switch to single page view'
+                      : 'Switch to continuous scroll'
+                  }
+                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 text-xs font-bold"
+                  style={
+                    scrollMode === 'continuous'
+                      ? {
+                          backgroundColor: palette.accent,
+                          borderColor: palette.accent,
+                          color: palette.accentContrast,
+                        }
+                      : {
+                          backgroundColor: palette.surfaceAltBg,
+                          borderColor: palette.borderColor,
+                          color: palette.textPrimary,
+                        }
+                  }
+                >
+                  <Rows3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden lg:inline">
+                    {scrollMode === 'continuous' ? 'Scroll' : 'Single'}
+                  </span>
+                </button>
+              )}
+
+              {referenceDoc.sourceKind === 'pdf' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isFullReferenceView) {
+                      updateViewPanelPrefs('reference', { sidePanelOpen: true, activeTab: 'search' });
+                    } else {
+                      setSearchOpen((p) => !p);
+                    }
+                  }}
+                  aria-pressed={
+                    isFullReferenceView
+                      ? refPanelPrefs.sidePanelOpen && refPanelPrefs.activeTab === 'search'
+                      : searchOpen
+                  }
                   title="Search PDF text"
                   aria-label="Search PDF text"
                   className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded border px-2 text-xs font-bold"
                   style={
-                    searchOpen
+                    (
+                      isFullReferenceView
+                        ? refPanelPrefs.sidePanelOpen && refPanelPrefs.activeTab === 'search'
+                        : searchOpen
+                    )
                       ? {
                           backgroundColor: palette.accent,
                           borderColor: palette.accent,
@@ -1128,12 +1209,26 @@ export function ReferenceWorkspacePanel({
 
               <button
                 type="button"
-                onClick={() => setCommentsOpen((p) => !p)}
-                aria-pressed={commentsOpen}
+                onClick={() => {
+                  if (isFullReferenceView) {
+                    updateViewPanelPrefs('reference', { sidePanelOpen: true, activeTab: 'notes' });
+                  } else {
+                    setCommentsOpen((p) => !p);
+                  }
+                }}
+                aria-pressed={
+                  isFullReferenceView
+                    ? refPanelPrefs.sidePanelOpen && refPanelPrefs.activeTab === 'notes'
+                    : commentsOpen
+                }
                 title="Show all comments and sticky notes"
                 className="inline-flex min-h-[36px] shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 text-xs font-bold tabular-nums"
                 style={
-                  commentsOpen
+                  (
+                    isFullReferenceView
+                      ? refPanelPrefs.sidePanelOpen && refPanelPrefs.activeTab === 'notes'
+                      : commentsOpen
+                  )
                     ? {
                         backgroundColor: palette.accent,
                         borderColor: palette.accent,
@@ -1236,6 +1331,7 @@ export function ReferenceWorkspacePanel({
           {(
             [
               { id: 'select', label: 'Select', icon: MousePointer2 },
+              { id: 'hand', label: 'Hand', icon: Hand },
               ...(referenceDoc.sourceKind === 'pdf'
                 ? [{ id: 'text-select' as const, label: 'Text sel', icon: TextSelect }]
                 : []),
@@ -1599,8 +1695,8 @@ export function ReferenceWorkspacePanel({
 
       {/* Main Content Area: Thumbnails + Scrollable Document Stage + Comments Drawer */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Thumbnails Rail */}
-        {referenceDoc?.sourceKind === 'pdf' && thumbnailsOpen && pdfDoc && (
+        {/* Split-mode Left Thumbnails Rail (full Reference view uses unified right CollapsibleSidePanel) */}
+        {!isFullReferenceView && referenceDoc?.sourceKind === 'pdf' && thumbnailsOpen && pdfDoc && (
           <aside
             aria-label="PDF page thumbnails"
             className="flex w-36 shrink-0 flex-col gap-2 overflow-y-auto border-r p-2"
@@ -1642,7 +1738,37 @@ export function ReferenceWorkspacePanel({
         {/* Central Scrollable PDF / Image / Empty / Error Stage */}
         <div
           ref={scrollContainerRef}
-          className="relative flex min-h-0 flex-1 flex-col items-center overflow-auto p-4"
+          onPointerDown={(e) => {
+            if (pdfTool !== 'hand' || e.button !== 0) return;
+            const el = scrollContainerRef.current;
+            if (!el) return;
+            handPanRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              scrollLeft: el.scrollLeft,
+              scrollTop: el.scrollTop,
+            };
+            el.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            if (!handPanRef.current || !scrollContainerRef.current) return;
+            scrollContainerRef.current.scrollLeft =
+              handPanRef.current.scrollLeft - (e.clientX - handPanRef.current.startX);
+            scrollContainerRef.current.scrollTop =
+              handPanRef.current.scrollTop - (e.clientY - handPanRef.current.startY);
+          }}
+          onPointerUp={(e) => {
+            handPanRef.current = null;
+            if (scrollContainerRef.current?.hasPointerCapture(e.pointerId)) {
+              scrollContainerRef.current.releasePointerCapture(e.pointerId);
+            }
+          }}
+          onPointerCancel={() => {
+            handPanRef.current = null;
+          }}
+          className={`relative flex min-h-0 flex-1 flex-col items-center overflow-auto p-4 ${
+            pdfTool === 'hand' ? 'cursor-grab active:cursor-grabbing' : ''
+          }`}
           style={{ backgroundColor: palette.deskBg }}
         >
           {referenceError ? (
@@ -1807,63 +1933,274 @@ export function ReferenceWorkspacePanel({
                 </button>
               </div>
 
-              {/* Document Page Sheet + TextLayer + Canonical PDF Annotation Overlay */}
-              <div
-                ref={pageSheetRef}
-                {...pageContextTrigger}
-                className="relative shrink-0 overflow-hidden bg-[#FEFEFC] shadow-[0_6px_22px_rgba(15,23,42,0.18)]"
-                style={{
-                  width: `${Math.max(1, pageGeometry.widthPx)}px`,
-                  height: `${Math.max(1, pageGeometry.heightPx)}px`,
-                }}
-              >
-                {referenceDoc.sourceKind === 'pdf' ? (
-                  <>
-                    <canvas ref={canvasRef} className="block" />
-                    <div ref={textLayerRef} className="pdf-text-layer z-10" />
-                  </>
-                ) : (
-                  imageObjectUrl && (
-                    <img
-                      src={imageObjectUrl}
-                      alt={referenceDoc.fileName}
-                      draggable={false}
-                      style={{
-                        position: 'absolute',
-                        left: '50%',
-                        top: '50%',
-                        width: `${(referenceDoc.imageWidthPx || 800) * pageGeometry.zoom}px`,
-                        height: `${(referenceDoc.imageHeightPx || 600) * pageGeometry.zoom}px`,
-                        maxWidth: 'none',
-                        transform: `translate(-50%, -50%) rotate(${pageGeometry.effectiveRotation}deg)`,
-                      }}
-                    />
-                  )
-                )}
+              {/* Document Page Sheet(s) + TextLayer + Canonical PDF Annotation Overlay */}
+              {referenceDoc.sourceKind === 'pdf' && scrollMode === 'continuous' && pdfDoc ? (
+                <div className="flex flex-col items-center gap-4 pb-6">
+                  {Array.from({ length: referenceDoc.pageCount }, (_, i) => i + 1).map(
+                    (pageNum) => (
+                      <ContinuousPdfPageItem
+                        key={`cont-${pageNum}`}
+                        pdfDoc={pdfDoc}
+                        pageNumber={pageNum}
+                        zoom={pageGeometry.zoom}
+                        userRotation={referenceDoc.userRotation}
+                        annotations={referenceDoc.annotations.filter(
+                          (a) => a.pageNumber === pageNum,
+                        )}
+                        allCommentCount={
+                          referenceDoc.annotations.filter((a) => a.kind === 'comment').length
+                        }
+                        isCurrent={referenceDoc.currentPage === pageNum}
+                        onVisible={(n) => {
+                          if (referenceDoc.currentPage !== n) setReferencePage(n);
+                        }}
+                        onSelect={(n) => {
+                          if (referenceDoc.currentPage !== n) setReferencePage(n);
+                        }}
+                      />
+                    ),
+                  )}
+                </div>
+              ) : (
+                <div
+                  ref={pageSheetRef}
+                  {...pageContextTrigger}
+                  className="relative shrink-0 overflow-hidden bg-[#FEFEFC] shadow-[0_6px_22px_rgba(15,23,42,0.18)]"
+                  style={{
+                    width: `${Math.max(1, pageGeometry.widthPx)}px`,
+                    height: `${Math.max(1, pageGeometry.heightPx)}px`,
+                  }}
+                >
+                  {referenceDoc.sourceKind === 'pdf' ? (
+                    <>
+                      <canvas ref={canvasRef} className="block" />
+                      <div ref={textLayerRef} className="pdf-text-layer z-10" />
+                    </>
+                  ) : (
+                    imageObjectUrl && (
+                      <img
+                        src={imageObjectUrl}
+                        alt={referenceDoc.fileName}
+                        draggable={false}
+                        style={{
+                          position: 'absolute',
+                          left: '50%',
+                          top: '50%',
+                          width: `${(referenceDoc.imageWidthPx || 800) * pageGeometry.zoom}px`,
+                          height: `${(referenceDoc.imageHeightPx || 600) * pageGeometry.zoom}px`,
+                          maxWidth: 'none',
+                          transform: `translate(-50%, -50%) rotate(${pageGeometry.effectiveRotation}deg)`,
+                        }}
+                      />
+                    )
+                  )}
 
-                <PdfAnnotationLayer
-                  pageNumber={referenceDoc.currentPage}
-                  viewBox={pageGeometry.viewBox}
-                  zoom={pageGeometry.zoom}
-                  effectiveRotation={pageGeometry.effectiveRotation}
-                  annotations={currentPageAnnotations}
-                  allAnnotationsCountForComments={
-                    referenceDoc.annotations.filter((a) => a.kind === 'comment').length
-                  }
-                />
+                  <PdfAnnotationLayer
+                    pageNumber={referenceDoc.currentPage}
+                    viewBox={pageGeometry.viewBox}
+                    zoom={pageGeometry.zoom}
+                    effectiveRotation={pageGeometry.effectiveRotation}
+                    annotations={currentPageAnnotations}
+                    allAnnotationsCountForComments={
+                      referenceDoc.annotations.filter((a) => a.kind === 'comment').length
+                    }
+                  />
 
-                {loadingDoc && (
-                  <div className="absolute inset-0 z-30 flex items-center justify-center bg-white/75 text-xs font-bold text-[#1B2A4A]">
-                    Loading PDF page…
-                  </div>
-                )}
-              </div>
+                  {loadingDoc && (
+                    <div className="absolute inset-0 z-30 flex items-center justify-center bg-white/75 text-xs font-bold text-[#1B2A4A]">
+                      Loading PDF page…
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Comments & Sticky Notes Drawer */}
-        {referenceDoc && commentsOpen && (
+        {/* Unified Right Collapsible Side Panel (Thumbnails | Search | Notes) in full Reference view */}
+        {isFullReferenceView && !layout.focusMode && (
+          <CollapsibleSidePanel
+            ariaLabel="Reference side panel"
+            tabs={[
+              {
+                id: 'thumbnails',
+                label: 'Pages',
+                icon: <FileText className="h-3.5 w-3.5" aria-hidden="true" />,
+                badge: referenceDoc?.pageCount,
+              },
+              {
+                id: 'search',
+                label: 'Search',
+                icon: <Search className="h-3.5 w-3.5" aria-hidden="true" />,
+                badge: searchMatches.length > 0 ? searchMatches.length : undefined,
+              },
+              {
+                id: 'notes',
+                label: 'Notes',
+                icon: <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />,
+                badge: commentAndStickyItems.length,
+              },
+            ]}
+            activeTabId={refPanelPrefs.activeTab}
+            isOpen={refPanelPrefs.sidePanelOpen}
+            widthPx={refPanelPrefs.sidePanelWidthPx}
+            palette={palette}
+            onSelectTab={(tabId) => updateViewPanelPrefs('reference', { activeTab: tabId })}
+            onToggleOpen={(open) => updateViewPanelPrefs('reference', { sidePanelOpen: open })}
+            onResizeWidth={(w) => updateViewPanelPrefs('reference', { sidePanelWidthPx: w })}
+          >
+            {refPanelPrefs.activeTab === 'thumbnails' && (
+              <div className="flex flex-col gap-2 p-2.5">
+                {referenceDoc?.sourceKind === 'pdf' && pdfDoc ? (
+                  Array.from({ length: referenceDoc.pageCount }, (_, i) => i + 1).map((pageNum) => (
+                    <PdfThumbnailTile
+                      key={pageNum}
+                      pdfDoc={pdfDoc}
+                      pageNumber={pageNum}
+                      active={referenceDoc.currentPage === pageNum}
+                      userRotation={referenceDoc.userRotation}
+                      annotationCount={annotationCountsByPage.get(pageNum) ?? 0}
+                      accentColor={palette.accent}
+                      borderColor={palette.borderColor}
+                      textPrimary={palette.textPrimary}
+                      textMuted={palette.textMuted}
+                      onSelect={setReferencePage}
+                    />
+                  ))
+                ) : (
+                  <p className="p-2 text-xs" style={{ color: palette.textMuted }}>
+                    {referenceDoc
+                      ? 'Single image document loaded.'
+                      : 'Open a PDF worksheet to browse page thumbnails.'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {refPanelPrefs.activeTab === 'search' && (
+              <div className="flex flex-col gap-2 p-2.5 text-xs">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleRunSearch(searchQuery);
+                  }}
+                  className="flex gap-1"
+                >
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => void handleRunSearch(e.target.value)}
+                    placeholder="Search PDF text…"
+                    className="min-h-[34px] flex-1 rounded border px-2 text-xs"
+                    style={{
+                      backgroundColor: palette.paperBg,
+                      borderColor: palette.borderColor,
+                      color: palette.textPrimary,
+                    }}
+                  />
+                </form>
+                {searching && <p style={{ color: palette.textMuted }}>Searching…</p>}
+                {!searching && searchQuery.trim() && searchMatches.length === 0 && (
+                  <p style={{ color: palette.textMuted }}>No matches found.</p>
+                )}
+                {searchMatches.length > 0 && (
+                  <div className="space-y-1.5">
+                    {searchMatches.map((m, idx) => (
+                      <button
+                        key={`${m.pageNumber}-${idx}`}
+                        type="button"
+                        onClick={() => jumpToSearchMatch(idx)}
+                        className="w-full rounded border p-2 text-left hover:opacity-90"
+                        style={{
+                          backgroundColor:
+                            idx === activeMatchIdx ? palette.surfaceAltBg : palette.paperBg,
+                          borderColor:
+                            idx === activeMatchIdx ? palette.accent : palette.borderColor,
+                          color: palette.textPrimary,
+                        }}
+                      >
+                        <div className="font-bold">Page {m.pageNumber}</div>
+                        <div className="mt-0.5 line-clamp-2 text-[11px]" style={{ color: palette.textMuted }}>
+                          {m.snippet}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {!referenceDoc && (
+                  <p style={{ color: palette.textMuted }}>
+                    Open a PDF document to search its text.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {refPanelPrefs.activeTab === 'notes' && (
+              <div className="flex flex-col gap-2 p-2.5 text-xs">
+                {commentAndStickyItems.length === 0 ? (
+                  <p style={{ color: palette.textMuted }}>
+                    No comments or sticky notes yet. Select Comment or Sticky note and click anywhere on the page.
+                  </p>
+                ) : (
+                  commentAndStickyItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded border p-2"
+                      style={{
+                        backgroundColor:
+                          item.kind === 'sticky-note' ? item.color : palette.paperBg,
+                        borderColor: palette.borderColor,
+                        color: '#1B2A4A',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-1 font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReferencePage(item.pageNumber);
+                            setPdfSelectedIds([item.id]);
+                            if (item.kind === 'comment') setPdfActiveCommentId(item.id);
+                          }}
+                          className="text-left underline"
+                        >
+                          {item.kind === 'comment'
+                            ? `Comment #${item.numberLabel} · p.${item.pageNumber}`
+                            : `Sticky Note · p.${item.pageNumber}`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deletePdfAnnotations([item.id])}
+                          aria-label="Delete item"
+                          className="rounded p-0.5 text-[#B42318] hover:bg-black/10"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <p className="mt-1 whitespace-pre-wrap text-[11px] leading-snug">
+                        {item.text || '(Empty note)'}
+                      </p>
+                      {item.kind === 'comment' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePdfAnnotation(item.id, { resolved: !item.resolved })
+                          }
+                          className="mt-1.5 text-[11px] font-bold underline"
+                          style={{ color: item.resolved ? '#009E73' : '#4A5A78' }}
+                        >
+                          {item.resolved ? 'Resolved (reopen)' : 'Mark resolved'}
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </CollapsibleSidePanel>
+        )}
+
+        {/* Split-mode Comments & Sticky Notes Drawer */}
+        {!isFullReferenceView && referenceDoc && commentsOpen && (
           <aside
             aria-label="Comments and sticky notes"
             className="flex w-64 shrink-0 flex-col border-l"

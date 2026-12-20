@@ -5,7 +5,7 @@ import type {
   SelectionMode,
   ShapeKind,
 } from './types';
-import type { ActiveTool } from './workspace';
+import type { ActiveTool, ActiveWorkspaceView } from './workspace';
 
 export type ToolGroupId =
   | 'select'
@@ -803,6 +803,15 @@ export const TOP_MENU_COMMANDS: ReadonlyArray<TopMenuCommandEntry> = [
     built: true,
     dividerBefore: true,
   },
+  {
+    id: 'cmd-file-export-annotated-pdf',
+    menu: 'file',
+    label: 'Export annotated PDF',
+    description: 'Save the open reference PDF with all drawings, highlights and notes embedded',
+    keywords: ['export', 'annotated pdf', 'reference', 'annotations', 'download pdf'],
+    icon: 'file-text',
+    built: true,
+  },
 
   // VIEW
   {
@@ -1194,14 +1203,59 @@ export const TOP_MENU_COMMANDS: ReadonlyArray<TopMenuCommandEntry> = [
   },
 ];
 
+const REFERENCE_ALLOWED_TOOL_IDS = new Set<string>([
+  'select-click',
+  'select-lasso',
+  'select-hand',
+  'write-fountain',
+  'write-ballpoint',
+  'write-highlighter',
+  'shape-line',
+  'shape-arrow',
+  'shape-rectangle',
+  'shape-triangle',
+  'shape-circle',
+  'shape-ellipse',
+  'shape-text',
+  'erase-stroke',
+]);
+
 export function getDockToolsByGroup(group: ToolGroupId): DockToolEntry[] {
   return DOCK_TOOL_CATALOG.filter((t) => t.built && t.group === group);
+}
+
+export function getDockToolsByGroupForView(
+  group: ToolGroupId,
+  view: ActiveWorkspaceView,
+): DockToolEntry[] {
+  if (view === 'writing') {
+    if (group === 'graph') return [];
+    if (group === 'instruments') {
+      return DOCK_TOOL_CATALOG.filter(
+        (t) => t.built && t.group === 'instruments' && (t.id === 'inst-ruler' || t.id === 'inst-cm-ruler'),
+      );
+    }
+    return getDockToolsByGroup(group);
+  }
+  if (view === 'reference') {
+    if (group === 'graph' || group === 'instruments') return [];
+    return DOCK_TOOL_CATALOG.filter(
+      (t) => t.built && t.group === group && REFERENCE_ALLOWED_TOOL_IDS.has(t.id),
+    );
+  }
+  return getDockToolsByGroup(group);
 }
 
 export function getVisibleDockGroups(): DockGroupMeta[] {
   return DOCK_GROUP_ORDER.filter((group) => getDockToolsByGroup(group).length > 0).map(
     (group) => DOCK_GROUP_META[group],
   );
+}
+
+export function getVisibleDockGroupsForView(view: ActiveWorkspaceView): DockGroupMeta[] {
+  return DOCK_GROUP_ORDER.filter(
+    (group) => getDockToolsByGroupForView(group, view).length > 0,
+  ).map((group) => DOCK_GROUP_META[group]);
 }
 
 export function findDockToolById(id: string | null | undefined): DockToolEntry | undefined {

@@ -1,6 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Menu, Search, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Columns2,
+  FileText,
+  Focus,
+  Grid3x3,
+  Menu,
+  NotebookPen,
+  Redo2,
+  Search,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { CatalogIcon } from '../core/catalogIcons';
 import { computeAnchoredMenuRect, type ComputedMenuLayout } from '../core/menuPositioning';
 import { resolveThemePalette } from '../core/themes';
@@ -10,9 +25,22 @@ import {
   getTopMenuCommands,
   type TopMenuId,
 } from '../core/toolCatalog';
+import { resolveActiveWorkspaceView, type ActiveWorkspaceView } from '../core/workspace';
 import { useTopMenuCommandRunner } from '../features/dock/useTopMenuCommandRunner';
 import { IosInstallModal } from '../features/pwa/PwaStatusBar';
 import { useAppStore } from '../state/useAppStore';
+
+const VIEW_SWITCHER_ITEMS: ReadonlyArray<{
+  id: ActiveWorkspaceView;
+  label: string;
+  shortcut: string;
+  icon: typeof Grid3x3;
+}> = [
+  { id: 'graph', label: 'Graph', shortcut: 'Alt+1', icon: Grid3x3 },
+  { id: 'writing', label: 'Writing', shortcut: 'Alt+2', icon: NotebookPen },
+  { id: 'reference', label: 'Reference', shortcut: 'Alt+3', icon: FileText },
+  { id: 'split', label: 'Split', shortcut: 'Alt+4', icon: Columns2 },
+];
 
 interface TopBarProps {
   isFullscreen: boolean;
@@ -24,6 +52,40 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
   const openMenuId = useAppStore((s) => s.openMenuId);
   const setOpenMenuId = useAppStore((s) => s.setOpenMenuId);
   const setFindToolOpen = useAppStore((s) => s.setFindToolOpen);
+  const layout = useAppStore((s) => s.layout);
+  const setActiveWorkspaceView = useAppStore((s) => s.setActiveWorkspaceView);
+  const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
+  const undo = useAppStore((s) => s.undo);
+  const redo = useAppStore((s) => s.redo);
+  const undoCount = useAppStore((s) => s.undoStack.length);
+  const redoCount = useAppStore((s) => s.redoStack.length);
+  const refUndoCount = useAppStore((s) => s.referenceUndoStack.length);
+  const refRedoCount = useAppStore((s) => s.referenceRedoStack.length);
+  const activePageKind = useAppStore((s) => s.activePageKind);
+  const views = useAppStore((s) => s.views);
+  const zoomPanelByFactor = useAppStore((s) => s.zoomPanelByFactor);
+  const referenceDoc = useAppStore((s) => s.referenceDoc);
+  const setReferenceViewState = useAppStore((s) => s.setReferenceViewState);
+
+  const activeView = resolveActiveWorkspaceView(layout);
+  const focusMode = Boolean(layout.focusMode);
+  const canUndo = activeView === 'reference' ? refUndoCount > 0 || undoCount > 0 : undoCount > 0 || refUndoCount > 0;
+  const canRedo = activeView === 'reference' ? refRedoCount > 0 || redoCount > 0 : redoCount > 0 || refRedoCount > 0;
+  const activePanel = activeView === 'writing' ? 'writing' : activeView === 'graph' ? 'graph' : activePageKind;
+  const zoomPct =
+    activeView === 'reference'
+      ? Math.round((referenceDoc?.zoom ?? 1) * 100)
+      : Math.round((views[activePanel]?.zoom ?? 1) * 100);
+
+  const handleZoomStep = (factor: number) => {
+    if (activeView === 'reference') {
+      const current = referenceDoc?.zoom ?? 1;
+      const next = Math.max(0.25, Math.min(4, Number((current * factor).toFixed(2))));
+      setReferenceViewState({ zoom: next, fitMode: 'custom' });
+      return;
+    }
+    zoomPanelByFactor(activePanel, factor);
+  };
 
   const {
     runCommand,
@@ -390,7 +452,7 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
       <nav
         aria-label="Main menu bar"
         role="menubar"
-        className="hidden md:flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        className="hidden md:flex min-w-0 items-center gap-0.5 overflow-x-auto"
       >
         {TOP_MENU_ORDER.map((menuId) => {
           const meta = TOP_MENU_META[menuId];
@@ -420,7 +482,7 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
                 }
               }}
               title={meta.description}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2.5 text-xs font-bold transition-colors hover:opacity-85"
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 text-xs font-bold transition-colors hover:opacity-85"
               style={
                 isOpen
                   ? {
@@ -435,22 +497,158 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
                     }
               }
             >
-              <span className="hidden lg:inline">{meta.label}</span>
-              <span className="lg:hidden">{meta.shortLabel}</span>
-              <ChevronDown className="h-3.5 w-3.5 opacity-80" aria-hidden="true" />
+              <span className="hidden xl:inline">{meta.label}</span>
+              <span className="xl:hidden">{meta.shortLabel}</span>
+              <ChevronDown className="h-3 w-3 opacity-80" aria-hidden="true" />
             </button>
           );
         })}
       </nav>
 
-      {/* Zone 3: Find a tool (Ctrl+K) + Mobile Single Menu Button */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      {/* Zone 3: Segmented View Switcher (desktop & tablet) */}
+      <div
+        role="tablist"
+        aria-label="Workspace views"
+        className="hidden md:flex shrink-0 items-center rounded border p-0.5"
+        style={{
+          backgroundColor: palette.surfaceAltBg,
+          borderColor: palette.borderColor,
+        }}
+      >
+        {VIEW_SWITCHER_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveWorkspaceView(item.id)}
+              title={`${item.label} view (${item.shortcut})`}
+              aria-label={`${item.label} view (${item.shortcut})`}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 text-xs font-bold transition-colors hover:opacity-90"
+              style={
+                active
+                  ? {
+                      backgroundColor: palette.accent,
+                      color: palette.accentContrast,
+                    }
+                  : {
+                      color: palette.textPrimary,
+                    }
+              }
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Zone 4: Undo/Redo, Zoom, Focus, Find a tool (Ctrl+K) + Mobile Single Menu Button */}
+      <div className="flex shrink-0 items-center gap-1">
+        <div className="hidden sm:flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={undo}
+            disabled={!canUndo}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo (Ctrl+Z)"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded border hover:opacity-85 disabled:opacity-40"
+            style={{
+              backgroundColor: palette.surfaceAltBg,
+              borderColor: palette.borderColor,
+              color: palette.textPrimary,
+            }}
+          >
+            <Undo2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={redo}
+            disabled={!canRedo}
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo (Ctrl+Y)"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded border hover:opacity-85 disabled:opacity-40"
+            style={{
+              backgroundColor: palette.surfaceAltBg,
+              borderColor: palette.borderColor,
+              color: palette.textPrimary,
+            }}
+          >
+            <Redo2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="hidden xl:flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => handleZoomStep(0.85)}
+            title="Zoom out (−)"
+            aria-label="Zoom out"
+            className="inline-flex min-h-[44px] min-w-[36px] items-center justify-center rounded border hover:opacity-85"
+            style={{
+              backgroundColor: palette.surfaceAltBg,
+              borderColor: palette.borderColor,
+              color: palette.textPrimary,
+            }}
+          >
+            <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <span
+            className="min-w-[42px] text-center text-xs font-bold tabular-nums"
+            style={{ color: palette.textMuted }}
+            aria-label={`Zoom ${zoomPct} percent`}
+          >
+            {zoomPct}%
+          </span>
+          <button
+            type="button"
+            onClick={() => handleZoomStep(1.18)}
+            title="Zoom in (+)"
+            aria-label="Zoom in"
+            className="inline-flex min-h-[44px] min-w-[36px] items-center justify-center rounded border hover:opacity-85"
+            style={{
+              backgroundColor: palette.surfaceAltBg,
+              borderColor: palette.borderColor,
+              color: palette.textPrimary,
+            }}
+          >
+            <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={toggleFocusMode}
+          aria-pressed={focusMode}
+          title={focusMode ? 'Exit focus mode (F)' : 'Focus mode — hide panels (F)'}
+          aria-label={focusMode ? 'Exit focus mode' : 'Enter focus mode'}
+          className="hidden sm:inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded border hover:opacity-85"
+          style={
+            focusMode
+              ? {
+                  backgroundColor: palette.accent,
+                  borderColor: palette.accent,
+                  color: palette.accentContrast,
+                }
+              : {
+                  backgroundColor: palette.surfaceAltBg,
+                  borderColor: palette.borderColor,
+                  color: palette.textPrimary,
+                }
+          }
+        >
+          <Focus className="h-4 w-4" aria-hidden="true" />
+        </button>
+
         <button
           type="button"
           onClick={() => setFindToolOpen(true)}
           title="Find a tool or command (Ctrl+K)"
           aria-label="Find a tool or command (Ctrl+K)"
-          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border px-2.5 text-xs font-bold hover:opacity-85"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border px-2 text-xs font-bold hover:opacity-85"
           style={{
             backgroundColor: palette.surfaceAltBg,
             borderColor: palette.borderColor,
@@ -458,17 +656,7 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
           }}
         >
           <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span className="hidden sm:inline">Find a tool</span>
-          <kbd
-            className="hidden lg:inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold"
-            style={{
-              backgroundColor: palette.surfaceBg,
-              borderColor: palette.borderColor,
-              color: palette.textMuted,
-            }}
-          >
-            Ctrl+K
-          </kbd>
+          <span className="hidden 2xl:inline">Find a tool</span>
         </button>
 
         <button

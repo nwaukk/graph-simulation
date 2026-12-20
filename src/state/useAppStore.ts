@@ -110,7 +110,7 @@ import {
   type CustomAppearanceOverrides,
   type ThemeId,
 } from '../core/themes';
-import { createDefaultInkSettings } from '../core/ink';
+import { clampInkOpacity, createDefaultInkSettings } from '../core/ink';
 import {
   A4_HEIGHT_MM,
   A4_WIDTH_MM,
@@ -158,15 +158,21 @@ import {
 } from '../core/toolCatalog';
 import {
   createDefaultDockConfig,
+  createDefaultViewPanelPrefs,
   createDefaultWorkspaceLayout,
+  getViewPanelPrefs,
+  resolveActiveWorkspaceView,
   type ActiveTool,
+  type ActiveWorkspaceView,
   type DockConfig,
   type DockDensity,
   type DockOrientation,
   type DockPosition,
   type DockToolGroupId,
   type ReferenceLayoutMode,
+  type ReferenceScrollMode,
   type ViewMode,
+  type ViewPanelPrefs,
   type WorkspaceLayoutConfig,
 } from '../core/workspace';
 import { normaliseEquationInput, parseEquation } from '../core/equations';
@@ -302,6 +308,7 @@ interface AppState {
   panelSizesPx: Record<PanelId, PanelViewportSize>;
   views: Record<PanelId, ViewTransform>;
   fitZooms: Record<PanelId, number>;
+  pageViewsById: Record<string, ViewTransform>;
 
   layout: WorkspaceLayoutConfig;
   dock: DockConfig;
@@ -390,10 +397,12 @@ interface AppState {
   pdfHighlighterColor: string;
   pdfStickyColor: string;
   pdfStrokeWidthPt: number;
+  pdfStrokeOpacity: number;
   pdfFontSizePt: number;
   pdfSelectedAnnotationIds: string[];
   pdfActiveCommentId: string | null;
   pdfEditingAnnotationId: string | null;
+  referenceExportRequestNonce: number;
 
   // Day 12: Ephemeral Teaching Mode, Animations & Presentation (never persisted into saved notebook)
   teaching: TeachingState;
@@ -453,6 +462,11 @@ interface AppState {
 
   // Panel & Layout actions
   setViewMode: (mode: ViewMode) => void;
+  setActiveWorkspaceView: (view: ActiveWorkspaceView) => void;
+  setFocusMode: (enabled: boolean) => void;
+  toggleFocusMode: () => void;
+  updateViewPanelPrefs: (view: ActiveWorkspaceView, patch: Partial<ViewPanelPrefs>) => void;
+  setReferenceScrollMode: (mode: ReferenceScrollMode) => void;
   setSplitSizes: (graphPct: number, writingPct: number) => void;
   setPanelHidden: (panel: PanelId, hidden: boolean) => void;
   setMobileActiveTab: (tab: 'graph' | 'writing' | 'solver' | 'reference') => void;
@@ -724,10 +738,12 @@ interface AppState {
   setPdfHighlighterColor: (color: string) => void;
   setPdfStickyColor: (color: string) => void;
   setPdfStrokeWidthPt: (widthPt: number) => void;
+  setPdfStrokeOpacity: (opacity: number) => void;
   setPdfFontSizePt: (fontSizePt: number) => void;
   setPdfSelectedAnnotationIds: (ids: string[]) => void;
   setPdfActiveCommentId: (id: string | null) => void;
   setPdfEditingAnnotationId: (id: string | null) => void;
+  requestExportAnnotatedPdf: () => void;
   addPdfAnnotation: (annotation: PdfAnnotation) => void;
   updatePdfAnnotation: (id: string, patch: Partial<PdfAnnotation>, recordUndo?: boolean) => void;
   replacePdfAnnotations: (nextAnnotations: PdfAnnotation[], recordUndo?: boolean) => void;
@@ -769,7 +785,11 @@ interface AppState {
   renameNotebookById: (notebookId: string, title: string) => Promise<void>;
   switchToNotebook: (notebookId: string) => Promise<void>;
   deleteNotebookById: (notebookId: string) => Promise<boolean>;
-  addNotebookPage: (kind: 'graph' | 'ruled', customPage?: BookletPage) => void;
+  addNotebookPage: (
+    kind: 'graph' | 'ruled',
+    customPage?: BookletPage,
+    insertIndex?: number,
+  ) => void;
   duplicateNotebookPage: (pageId: string) => void;
   deleteNotebookPage: (pageId: string) => boolean;
   reorderNotebookPages: (nextOrderIds: string[]) => void;
@@ -902,6 +922,30 @@ function createInitialView(pxPerMm: number): ViewTransform {
   };
 }
 
+const MM_TO_PT = 72 / 25.4;
+
+function findChangedPageIdForHistory(
+  prevPages: BookletPage[],
+  nextPages: BookletPage[],
+): string | null {
+  const prevById = new Map<string, BookletPage>();
+  for (const p of prevPages) prevById.set(p.id, p);
+
+  // Page added by undo/redo
+  for (const np of nextPages) {
+    if (!prevById.has(np.id)) return np.id;
+  }
+  // Page with modified objects, config, or data table
+  for (const np of nextPages) {
+    const pp = prevById.get(np.id);
+    if (!pp) continue;
+    if (pp.objects !== np.objects || pp.config !== np.config || (pp.kind === 'graph' && np.kind === 'graph' && pp.dataTable !== np.dataTable)) {
+      return np.id;
+    }
+  }
+  return null;
+}
+
 export const useAppStore = create<AppState>((set, get) => {
   const defaults = createDefaultWorkspacePreferences();
   const initialNotebook = createDefaultNotebook();
@@ -935,6 +979,7 @@ export const useAppStore = create<AppState>((set, get) => {
       graph: createInitialView(defaults.pxPerMm),
       writing: createInitialView(defaults.pxPerMm),
     },
+    pageViewsById: {},
     fitZooms: {
       graph: 0.75,
       writing: 0.75,
@@ -1008,14 +1053,18 @@ export const useAppStore = create<AppState>((set, get) => {
     lastEditDomain: 'booklet',
     pdfTool: 'select',
     pdfShapeType: 'rectangle',
-    pdfStrokeColor: '#1F5FBF',
-    pdfHighlighterColor: '#FDE047',
+    pdfStrokeColor: (defaults.ink ?? createDefaultInkSettings()).penColor,
+    pdfHighlighterColor: (defaults.ink ?? createDefaultInkSettings()).highlighterColor,
     pdfStickyColor: '#FEF08A',
-    pdfStrokeWidthPt: 2.2,
+    pdfStrokeWidthPt: Number(
+      Math.max(0.8, Math.min(12, (defaults.ink ?? createDefaultInkSettings()).penWidthMm * MM_TO_PT)).toFixed(1),
+    ),
+    pdfStrokeOpacity: clampInkOpacity((defaults.ink ?? createDefaultInkSettings()).penOpacity),
     pdfFontSizePt: 13,
     pdfSelectedAnnotationIds: [],
     pdfActiveCommentId: null,
     pdfEditingAnnotationId: null,
+    referenceExportRequestNonce: 0,
 
     teaching: createDefaultTeachingState(),
 
@@ -1059,6 +1108,20 @@ export const useAppStore = create<AppState>((set, get) => {
         const activeGraphPageId = resolveActiveGraphPage(loadedNotebook, null)?.id ?? null;
         const activeRuledPageId = resolveActiveRuledPage(loadedNotebook, null)?.id ?? null;
 
+        const resolvedInk = loadedPrefs.ink ?? createDefaultInkSettings();
+        const resolvedOpacity = clampInkOpacity(resolvedInk.penOpacity);
+        const resolvedView = resolveActiveWorkspaceView(loadedPrefs.layout);
+        const nextLayoutWithView: WorkspaceLayoutConfig = {
+          ...loadedPrefs.layout,
+          activeView: resolvedView,
+          referenceOpen:
+            resolvedView === 'reference' ? true : loadedPrefs.layout.referenceOpen,
+          referenceLayout:
+            resolvedView === 'reference'
+              ? 'pdf-only'
+              : loadedPrefs.layout.referenceLayout,
+        };
+
         set({
           notebook: loadedNotebook,
           notebookSummaries:
@@ -1067,12 +1130,20 @@ export const useAppStore = create<AppState>((set, get) => {
               : [summarizeNotebook(loadedNotebook)],
           activeGraphPageId,
           activeRuledPageId,
+          activePageKind: resolvedView === 'writing' ? 'writing' : 'graph',
           pxPerMm,
           views: nextViews,
-          layout: loadedPrefs.layout,
+          pageViewsById: {},
+          layout: nextLayoutWithView,
           dock: loadedPrefs.dock,
           appearance: loadedPrefs.appearance,
-          inkSettings: loadedPrefs.ink ?? createDefaultInkSettings(),
+          inkSettings: { ...resolvedInk, penOpacity: resolvedOpacity },
+          pdfStrokeColor: resolvedInk.penColor,
+          pdfHighlighterColor: resolvedInk.highlighterColor,
+          pdfStrokeWidthPt: Number(
+            Math.max(0.8, Math.min(12, resolvedInk.penWidthMm * MM_TO_PT)).toFixed(1),
+          ),
+          pdfStrokeOpacity: resolvedOpacity,
           referenceDoc: loadedRef.record,
           referenceBytes: loadedRef.bytes,
           referenceUndoStack: [],
@@ -1448,9 +1519,17 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setViewMode: (mode) => {
       set((state) => {
+        const mappedActiveView: ActiveWorkspaceView =
+          mode === 'writing-only'
+            ? 'writing'
+            : mode === 'graph-only'
+              ? 'graph'
+              : 'split';
         const nextLayout: WorkspaceLayoutConfig = {
           ...state.layout,
           viewMode: mode,
+          activeView: mappedActiveView,
+          referenceOpen: false,
           hiddenPanels:
             mode === 'split' || mode === 'graph-and-solver'
               ? { graph: false, writing: false }
@@ -1476,6 +1555,105 @@ export const useAppStore = create<AppState>((set, get) => {
           layout: nextLayout,
           activePageKind: mode === 'writing-only' ? 'writing' : 'graph',
         };
+      });
+    },
+
+    setActiveWorkspaceView: (view) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          activeView: view,
+          viewMode:
+            view === 'graph'
+              ? 'graph-only'
+              : view === 'writing'
+                ? 'writing-only'
+                : view === 'split'
+                  ? 'split'
+                  : state.layout.viewMode,
+          hiddenPanels:
+            view === 'graph'
+              ? { graph: false, writing: true }
+              : view === 'writing'
+                ? { graph: true, writing: false }
+                : { graph: false, writing: false },
+          referenceOpen: view === 'reference',
+          referenceLayout:
+            view === 'reference'
+              ? 'pdf-only'
+              : state.layout.referenceLayout === 'pdf-only'
+                ? 'pdf-left'
+                : state.layout.referenceLayout ?? 'pdf-left',
+          mobileActiveTab:
+            view === 'reference'
+              ? 'reference'
+              : view === 'writing'
+                ? 'writing'
+                : 'graph',
+        };
+        const nextState = { ...state, layout: nextLayout };
+        persistPrefs(nextState);
+        return {
+          layout: nextLayout,
+          activePageKind:
+            view === 'writing'
+              ? 'writing'
+              : view === 'graph'
+                ? 'graph'
+                : state.activePageKind,
+        };
+      });
+    },
+
+    setFocusMode: (enabled) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          focusMode: enabled,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    toggleFocusMode: () => {
+      const current = Boolean(get().layout.focusMode);
+      get().setFocusMode(!current);
+    },
+
+    updateViewPanelPrefs: (view, patch) => {
+      set((state) => {
+        const current = getViewPanelPrefs(state.layout, view);
+        const updated: ViewPanelPrefs = {
+          ...current,
+          ...patch,
+          sidePanelWidthPx:
+            typeof patch.sidePanelWidthPx === 'number' && Number.isFinite(patch.sidePanelWidthPx)
+              ? Math.max(220, Math.min(440, Math.round(patch.sidePanelWidthPx)))
+              : current.sidePanelWidthPx,
+        };
+        const nextPrefsByView: Partial<Record<ActiveWorkspaceView, ViewPanelPrefs>> = {
+          ...createDefaultViewPanelPrefs(),
+          ...(state.layout.panelPrefsByView ?? {}),
+          [view]: updated,
+        };
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          panelPrefsByView: nextPrefsByView,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    setReferenceScrollMode: (mode) => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceScrollMode: mode,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
       });
     },
 
@@ -1540,10 +1718,22 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setReferenceOpen: (open) => {
       set((state) => {
+        const nextLayoutMode = state.layout.referenceLayout ?? 'pdf-left';
         const nextLayout: WorkspaceLayoutConfig = {
           ...state.layout,
           referenceOpen: open,
-          referenceLayout: state.layout.referenceLayout ?? 'pdf-left',
+          referenceLayout: nextLayoutMode,
+          activeView: open
+            ? nextLayoutMode === 'pdf-only'
+              ? 'reference'
+              : state.layout.activeView ?? resolveActiveWorkspaceView(state.layout)
+            : state.layout.activeView === 'reference'
+              ? state.layout.viewMode === 'writing-only'
+                ? 'writing'
+                : state.layout.viewMode === 'graph-only'
+                  ? 'graph'
+                  : 'split'
+              : state.layout.activeView,
           mobileActiveTab: open ? 'reference' : state.layout.mobileActiveTab === 'reference' ? 'graph' : state.layout.mobileActiveTab,
         };
         persistPrefs({ ...state, layout: nextLayout });
@@ -1557,6 +1747,7 @@ export const useAppStore = create<AppState>((set, get) => {
           ...state.layout,
           referenceOpen: true,
           referenceLayout: layoutMode,
+          activeView: layoutMode === 'pdf-only' ? 'reference' : 'split',
         };
         persistPrefs({ ...state, layout: nextLayout });
         return { layout: nextLayout };
@@ -2073,14 +2264,32 @@ export const useAppStore = create<AppState>((set, get) => {
       const validIds = new Set(
         nextHistory.notebook.pages.flatMap((p) => p.objects.map((o) => o.id)),
       );
+      const changedPageId = findChangedPageIdForHistory(
+        state.notebook.pages,
+        nextHistory.notebook.pages,
+      );
+      const changedPage = changedPageId
+        ? nextHistory.notebook.pages.find((p) => p.id === changedPageId) ?? null
+        : null;
       const nextActiveGraph = resolveActiveGraphPage(
         nextHistory.notebook,
-        state.activeGraphPageId,
+        changedPage?.kind === 'graph' ? changedPage.id : state.activeGraphPageId,
       );
       const nextActiveRuled = resolveActiveRuledPage(
         nextHistory.notebook,
-        state.activeRuledPageId,
+        changedPage?.kind === 'ruled' ? changedPage.id : state.activeRuledPageId,
       );
+
+      const nextPageViews = { ...state.pageViewsById };
+      if (state.activeGraphPageId) nextPageViews[state.activeGraphPageId] = state.views.graph;
+      if (state.activeRuledPageId) nextPageViews[state.activeRuledPageId] = state.views.writing;
+      const nextViews = { ...state.views };
+      if (changedPage?.kind === 'graph' && nextPageViews[changedPage.id]) {
+        nextViews.graph = nextPageViews[changedPage.id];
+      }
+      if (changedPage?.kind === 'ruled' && nextPageViews[changedPage.id]) {
+        nextViews.writing = nextPageViews[changedPage.id];
+      }
 
       set({
         notebook: nextHistory.notebook,
@@ -2090,6 +2299,13 @@ export const useAppStore = create<AppState>((set, get) => {
         ),
         activeGraphPageId: nextActiveGraph?.id ?? null,
         activeRuledPageId: nextActiveRuled?.id ?? null,
+        activePageKind: changedPage
+          ? changedPage.kind === 'ruled'
+            ? 'writing'
+            : 'graph'
+          : state.activePageKind,
+        pageViewsById: nextPageViews,
+        views: nextViews,
         undoStack: nextHistory.undoStack,
         redoStack: nextHistory.redoStack,
         selectedObjectIds: state.selectedObjectIds.filter((id) => validIds.has(id)),
@@ -2129,14 +2345,32 @@ export const useAppStore = create<AppState>((set, get) => {
       const validIds = new Set(
         nextHistory.notebook.pages.flatMap((p) => p.objects.map((o) => o.id)),
       );
+      const changedPageId = findChangedPageIdForHistory(
+        state.notebook.pages,
+        nextHistory.notebook.pages,
+      );
+      const changedPage = changedPageId
+        ? nextHistory.notebook.pages.find((p) => p.id === changedPageId) ?? null
+        : null;
       const nextActiveGraph = resolveActiveGraphPage(
         nextHistory.notebook,
-        state.activeGraphPageId,
+        changedPage?.kind === 'graph' ? changedPage.id : state.activeGraphPageId,
       );
       const nextActiveRuled = resolveActiveRuledPage(
         nextHistory.notebook,
-        state.activeRuledPageId,
+        changedPage?.kind === 'ruled' ? changedPage.id : state.activeRuledPageId,
       );
+
+      const nextPageViews = { ...state.pageViewsById };
+      if (state.activeGraphPageId) nextPageViews[state.activeGraphPageId] = state.views.graph;
+      if (state.activeRuledPageId) nextPageViews[state.activeRuledPageId] = state.views.writing;
+      const nextViews = { ...state.views };
+      if (changedPage?.kind === 'graph' && nextPageViews[changedPage.id]) {
+        nextViews.graph = nextPageViews[changedPage.id];
+      }
+      if (changedPage?.kind === 'ruled' && nextPageViews[changedPage.id]) {
+        nextViews.writing = nextPageViews[changedPage.id];
+      }
 
       set({
         notebook: nextHistory.notebook,
@@ -2146,6 +2380,13 @@ export const useAppStore = create<AppState>((set, get) => {
         ),
         activeGraphPageId: nextActiveGraph?.id ?? null,
         activeRuledPageId: nextActiveRuled?.id ?? null,
+        activePageKind: changedPage
+          ? changedPage.kind === 'ruled'
+            ? 'writing'
+            : 'graph'
+          : state.activePageKind,
+        pageViewsById: nextPageViews,
+        views: nextViews,
         undoStack: nextHistory.undoStack,
         redoStack: nextHistory.redoStack,
         selectedObjectIds: state.selectedObjectIds.filter((id) => validIds.has(id)),
@@ -2565,12 +2806,26 @@ export const useAppStore = create<AppState>((set, get) => {
 
     updateInkSettings: (patch) => {
       set((state) => {
+        const nextOpacity =
+          patch.penOpacity !== undefined
+            ? clampInkOpacity(patch.penOpacity)
+            : clampInkOpacity(state.inkSettings.penOpacity);
         const nextInk: InkToolSettings = {
           ...state.inkSettings,
           ...patch,
+          penOpacity: nextOpacity,
         };
+        const syncedPdf: Partial<AppState> = {};
+        if (patch.penColor !== undefined) syncedPdf.pdfStrokeColor = patch.penColor;
+        if (patch.highlighterColor !== undefined) syncedPdf.pdfHighlighterColor = patch.highlighterColor;
+        if (patch.penWidthMm !== undefined) {
+          syncedPdf.pdfStrokeWidthPt = Number(
+            Math.max(0.8, Math.min(12, patch.penWidthMm * MM_TO_PT)).toFixed(1),
+          );
+        }
+        if (patch.penOpacity !== undefined) syncedPdf.pdfStrokeOpacity = nextOpacity;
         persistPrefs({ ...state, inkSettings: nextInk });
-        return { inkSettings: nextInk };
+        return { inkSettings: nextInk, ...syncedPdf };
       });
     },
 
@@ -3603,14 +3858,40 @@ export const useAppStore = create<AppState>((set, get) => {
         pdfEditingAnnotationId: tool === 'select' ? null : null,
       }),
     setPdfShapeType: (shapeType) => set({ pdfShapeType: shapeType }),
-    setPdfStrokeColor: (color) => set({ pdfStrokeColor: color }),
-    setPdfHighlighterColor: (color) => set({ pdfHighlighterColor: color }),
+    setPdfStrokeColor: (color) =>
+      set((state) => {
+        const nextInk = { ...state.inkSettings, penColor: color };
+        persistPrefs({ ...state, inkSettings: nextInk });
+        return { pdfStrokeColor: color, inkSettings: nextInk };
+      }),
+    setPdfHighlighterColor: (color) =>
+      set((state) => {
+        const nextInk = { ...state.inkSettings, highlighterColor: color };
+        persistPrefs({ ...state, inkSettings: nextInk });
+        return { pdfHighlighterColor: color, inkSettings: nextInk };
+      }),
     setPdfStickyColor: (color) => set({ pdfStickyColor: color }),
-    setPdfStrokeWidthPt: (widthPt) => set({ pdfStrokeWidthPt: widthPt }),
+    setPdfStrokeWidthPt: (widthPt) =>
+      set((state) => {
+        const clampedPt = Math.max(0.6, Math.min(16, widthPt));
+        const nextWidthMm = Number(Math.max(0.2, Math.min(3.5, clampedPt / MM_TO_PT)).toFixed(2));
+        const nextInk = { ...state.inkSettings, penWidthMm: nextWidthMm };
+        persistPrefs({ ...state, inkSettings: nextInk });
+        return { pdfStrokeWidthPt: clampedPt, inkSettings: nextInk };
+      }),
+    setPdfStrokeOpacity: (opacity) =>
+      set((state) => {
+        const clamped = clampInkOpacity(opacity);
+        const nextInk = { ...state.inkSettings, penOpacity: clamped };
+        persistPrefs({ ...state, inkSettings: nextInk });
+        return { pdfStrokeOpacity: clamped, inkSettings: nextInk };
+      }),
     setPdfFontSizePt: (fontSizePt) => set({ pdfFontSizePt: fontSizePt }),
     setPdfSelectedAnnotationIds: (ids) => set({ pdfSelectedAnnotationIds: ids }),
     setPdfActiveCommentId: (id) => set({ pdfActiveCommentId: id }),
     setPdfEditingAnnotationId: (id) => set({ pdfEditingAnnotationId: id }),
+    requestExportAnnotatedPdf: () =>
+      set((state) => ({ referenceExportRequestNonce: state.referenceExportRequestNonce + 1 })),
 
     addPdfAnnotation: (annotation) => {
       set((state) => {
@@ -4048,9 +4329,16 @@ export const useAppStore = create<AppState>((set, get) => {
         (p) => p.id === pageId && p.kind === 'graph',
       );
       if (!matched) return;
+      const nextPageViews = { ...state.pageViewsById };
+      if (state.activeGraphPageId) {
+        nextPageViews[state.activeGraphPageId] = state.views.graph;
+      }
+      const savedView = nextPageViews[matched.id];
       set({
         activeGraphPageId: matched.id,
         activePageKind: 'graph',
+        pageViewsById: nextPageViews,
+        views: savedView ? { ...state.views, graph: savedView } : state.views,
         selectedPointId: null,
         selectedTableRowId: null,
         selectedObjectIds: [],
@@ -4070,7 +4358,9 @@ export const useAppStore = create<AppState>((set, get) => {
         },
         solverOverlay: { points: [], horizontalTargetY: null },
       });
-      get().fitPanelPage('graph');
+      if (!savedView) {
+        get().fitPanelPage('graph');
+      }
     },
 
     setActiveRuledPage: (pageId) => {
@@ -4079,13 +4369,22 @@ export const useAppStore = create<AppState>((set, get) => {
         (p) => p.id === pageId && p.kind === 'ruled',
       );
       if (!matched) return;
+      const nextPageViews = { ...state.pageViewsById };
+      if (state.activeRuledPageId) {
+        nextPageViews[state.activeRuledPageId] = state.views.writing;
+      }
+      const savedView = nextPageViews[matched.id];
       set({
         activeRuledPageId: matched.id,
         activePageKind: 'writing',
+        pageViewsById: nextPageViews,
+        views: savedView ? { ...state.views, writing: savedView } : state.views,
         selectedObjectIds: [],
         editingTextId: null,
       });
-      get().fitPanelPage('writing');
+      if (!savedView) {
+        get().fitPanelPage('writing');
+      }
     },
 
     refreshNotebookSummaries: async () => {
@@ -4283,7 +4582,7 @@ export const useAppStore = create<AppState>((set, get) => {
       return true;
     },
 
-    addNotebookPage: (kind, customPage) => {
+    addNotebookPage: (kind, customPage, insertIndex) => {
       const state = get();
       const nextNum = state.notebook.pages.length + 1;
       const newPage: BookletPage =
@@ -4292,18 +4591,25 @@ export const useAppStore = create<AppState>((set, get) => {
           ? createBlankGraphPage(nextNum)
           : createBlankRuledPage(nextNum));
 
-      const insertIdx = state.notebook.pages.length;
+      const insertIdx =
+        typeof insertIndex === 'number' && Number.isFinite(insertIndex)
+          ? Math.max(0, Math.min(state.notebook.pages.length, Math.round(insertIndex)))
+          : state.notebook.pages.length;
       const cmd = createAddPageCommand(
         newPage,
         insertIdx,
         `Add ${newPage.kind === 'graph' ? 'graph' : 'ruled'} page`,
       );
+      const nextPageViews = { ...state.pageViewsById };
+      if (state.activeGraphPageId) nextPageViews[state.activeGraphPageId] = state.views.graph;
+      if (state.activeRuledPageId) nextPageViews[state.activeRuledPageId] = state.views.writing;
       get().executeNotebookCommand(cmd);
 
       if (newPage.kind === 'graph') {
         set({
           activeGraphPageId: newPage.id,
           activePageKind: 'graph',
+          pageViewsById: nextPageViews,
           selectedPointId: null,
           selectedTableRowId: null,
           selectedObjectIds: [],
@@ -4313,6 +4619,7 @@ export const useAppStore = create<AppState>((set, get) => {
         set({
           activeRuledPageId: newPage.id,
           activePageKind: 'writing',
+          pageViewsById: nextPageViews,
           selectedObjectIds: [],
         });
         get().fitPanelPage('writing');

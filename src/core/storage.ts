@@ -1,7 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { DEFAULT_PX_PER_MM } from './coordinates';
 import { createDefaultDataTableState, createDefaultNotebook } from './defaults';
-import { createDefaultInkSettings } from './ink';
+import { clampInkOpacity, createDefaultInkSettings } from './ink';
 import { createDefaultAppearance, type AppearanceSettings } from './themes';
 import {
   A4_HEIGHT_MM,
@@ -18,7 +18,11 @@ import {
 } from './toolCatalog';
 import {
   createDefaultDockConfig,
+  createDefaultViewPanelPrefs,
   createDefaultWorkspaceLayout,
+  getViewPanelPrefs,
+  resolveActiveWorkspaceView,
+  type ActiveWorkspaceView,
   type DockConfig,
   type DockToolGroupId,
   type WorkspaceLayoutConfig,
@@ -296,18 +300,31 @@ export async function loadWorkspacePreferences(): Promise<WorkspacePreferences> 
           ? saved.activeNotebookId
           : PRIMARY_NOTEBOOK_ID,
       pxPerMm,
-      layout: {
-        ...defaults.layout,
-        ...(saved.layout ?? {}),
-        splitSizes: {
-          ...defaults.layout.splitSizes,
-          ...(saved.layout?.splitSizes ?? {}),
-        },
-        hiddenPanels: {
-          ...defaults.layout.hiddenPanels,
-          ...(saved.layout?.hiddenPanels ?? {}),
-        },
-      },
+      layout: (() => {
+        const mergedLayout: WorkspaceLayoutConfig = {
+          ...defaults.layout,
+          ...(saved.layout ?? {}),
+          splitSizes: {
+            ...defaults.layout.splitSizes,
+            ...(saved.layout?.splitSizes ?? {}),
+          },
+          hiddenPanels: {
+            ...defaults.layout.hiddenPanels,
+            ...(saved.layout?.hiddenPanels ?? {}),
+          },
+          referenceScrollMode:
+            saved.layout?.referenceScrollMode === 'continuous' ? 'continuous' : 'single',
+          focusMode: Boolean(saved.layout?.focusMode),
+        };
+        const views: ActiveWorkspaceView[] = ['graph', 'writing', 'reference', 'split'];
+        const panelPrefsByView = createDefaultViewPanelPrefs();
+        for (const v of views) {
+          panelPrefsByView[v] = getViewPanelPrefs(mergedLayout, v);
+        }
+        mergedLayout.panelPrefsByView = panelPrefsByView;
+        mergedLayout.activeView = resolveActiveWorkspaceView(mergedLayout);
+        return mergedLayout;
+      })(),
       dock: {
         ...defaults.dock,
         ...(saved.dock ?? {}),
@@ -334,6 +351,7 @@ export async function loadWorkspacePreferences(): Promise<WorkspacePreferences> 
       ink: {
         ...(defaults.ink ?? createDefaultInkSettings()),
         ...(saved.ink ?? {}),
+        penOpacity: clampInkOpacity(saved.ink?.penOpacity),
       },
     };
   } catch {

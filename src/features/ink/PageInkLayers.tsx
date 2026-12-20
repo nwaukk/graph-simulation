@@ -432,7 +432,10 @@ export function PageInkLayers({
       tool,
       penStyle: inkSettings.penStyle,
       color: tool === 'highlighter' ? inkSettings.highlighterColor : inkSettings.penColor,
-      opacity: tool === 'highlighter' ? 0.36 : 1,
+      opacity:
+        tool === 'highlighter'
+          ? 0.36
+          : Math.max(0.15, Math.min(1, inkSettings.penOpacity ?? 1)),
       widthMm:
         tool === 'highlighter' ? inkSettings.highlighterWidthMm : inkSettings.penWidthMm,
       hasHardwarePressure,

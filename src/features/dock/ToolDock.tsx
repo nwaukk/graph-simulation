@@ -25,8 +25,8 @@ import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
 import {
   MAX_PINNED_TOOLS,
   findDockToolById,
-  getDockToolsByGroup,
-  getVisibleDockGroups,
+  getDockToolsByGroupForView,
+  getVisibleDockGroupsForView,
   normalizePinnedTools,
   resolveActiveDockToolId,
   resolveGroupLastTool,
@@ -34,11 +34,60 @@ import {
   type DockToolEntry,
   type ToolGroupId,
 } from '../../core/toolCatalog';
+import type { PdfAnnotationTool, PdfShapeSubKind } from '../../core/types';
 import {
   clampFloatingDockPosition,
+  resolveActiveWorkspaceView,
   resolveDockOrientation,
   type DockPosition,
 } from '../../core/workspace';
+
+const DOCK_ID_TO_PDF_TOOL: Record<string, { tool: PdfAnnotationTool; shape?: PdfShapeSubKind }> = {
+  'select-click': { tool: 'select' },
+  'select-lasso': { tool: 'lasso' },
+  'select-hand': { tool: 'hand' },
+  'write-fountain': { tool: 'pen' },
+  'write-ballpoint': { tool: 'pencil' },
+  'write-highlighter': { tool: 'highlighter' },
+  'erase-stroke': { tool: 'eraser' },
+  'shape-line': { tool: 'line' },
+  'shape-arrow': { tool: 'arrow' },
+  'shape-rectangle': { tool: 'shape', shape: 'rectangle' },
+  'shape-triangle': { tool: 'shape', shape: 'triangle' },
+  'shape-circle': { tool: 'shape', shape: 'ellipse' },
+  'shape-ellipse': { tool: 'shape', shape: 'ellipse' },
+  'shape-text': { tool: 'text' },
+};
+
+function mapPdfToolToDockId(tool: PdfAnnotationTool, shape: PdfShapeSubKind): string | null {
+  switch (tool) {
+    case 'select':
+    case 'text-select':
+      return 'select-click';
+    case 'lasso':
+      return 'select-lasso';
+    case 'hand':
+      return 'select-hand';
+    case 'pen':
+      return 'write-fountain';
+    case 'pencil':
+      return 'write-ballpoint';
+    case 'highlighter':
+      return 'write-highlighter';
+    case 'eraser':
+      return 'erase-stroke';
+    case 'line':
+      return 'shape-line';
+    case 'arrow':
+      return 'shape-arrow';
+    case 'shape':
+      return shape === 'triangle' ? 'shape-triangle' : shape === 'ellipse' ? 'shape-ellipse' : 'shape-rectangle';
+    case 'text':
+      return 'shape-text';
+    default:
+      return null;
+  }
+}
 import { useAppStore } from '../../state/useAppStore';
 import { ActiveToolSettingsPopover } from './ActiveToolSettingsPopover';
 
@@ -50,6 +99,7 @@ interface ToolDockProps {
 
 export function ToolDock({ slot }: ToolDockProps) {
   const dock = useAppStore((s) => s.dock);
+  const layout = useAppStore((s) => s.layout);
   const appearance = useAppStore((s) => s.appearance);
   const activePageKind = useAppStore((s) => s.activePageKind);
   const activeTool = useAppStore((s) => s.activeTool);
@@ -67,6 +117,10 @@ export function ToolDock({ slot }: ToolDockProps) {
   const referenceUndoStack = useAppStore((s) => s.referenceUndoStack);
   const referenceRedoStack = useAppStore((s) => s.referenceRedoStack);
   const openMenuId = useAppStore((s) => s.openMenuId);
+  const pdfTool = useAppStore((s) => s.pdfTool);
+  const pdfShapeType = useAppStore((s) => s.pdfShapeType);
+  const setPdfTool = useAppStore((s) => s.setPdfTool);
+  const setPdfShapeType = useAppStore((s) => s.setPdfShapeType);
 
   const setOpenMenuId = useAppStore((s) => s.setOpenMenuId);
   const activateDockTool = useAppStore((s) => s.activateDockTool);
@@ -75,6 +129,21 @@ export function ToolDock({ slot }: ToolDockProps) {
   const redo = useAppStore((s) => s.redo);
   const zoomPanelByFactor = useAppStore((s) => s.zoomPanelByFactor);
   const openContextMenu = useAppStore((s) => s.openContextMenu);
+
+  const activeView = resolveActiveWorkspaceView(layout);
+  const isReferenceView = activeView === 'reference';
+
+  const handleActivateToolForCurrentView = (toolId: string) => {
+    if (isReferenceView) {
+      const mapped = DOCK_ID_TO_PDF_TOOL[toolId];
+      if (mapped) {
+        if (mapped.shape) setPdfShapeType(mapped.shape);
+        setPdfTool(mapped.tool);
+      }
+      return;
+    }
+    activateDockTool(toolId);
+  };
 
   const dockContextTrigger = useContextMenuTrigger({
     onOpen: ({ clientX, clientY, target, source }) => {
@@ -213,7 +282,7 @@ export function ToolDock({ slot }: ToolDockProps) {
           width: 48,
           height: 44,
         };
-      const itemsCount = getDockToolsByGroup(activeGroupMenu).length;
+      const itemsCount = getDockToolsByGroupForView(activeGroupMenu, activeView).length;
       setGroupMenuLayout(
         computeAnchoredMenuRect({
           anchorRect: rect,
@@ -406,29 +475,33 @@ export function ToolDock({ slot }: ToolDockProps) {
     setDragSnapHint(null);
   };
 
-  const activeDockToolId = resolveActiveDockToolId({
-    activeTool,
-    selectionMode,
-    penStyle: inkSettings.penStyle,
-    eraserMode: inkSettings.eraserMode,
-    shapeType: shapeSettings.shapeType,
-    activeMathsTool,
-    tangentShowTangent: tangentToolState.showTangent,
-    tangentShowNormal: tangentToolState.showNormal,
-  });
+  const activeDockToolId = isReferenceView
+    ? mapPdfToolToDockId(pdfTool, pdfShapeType)
+    : resolveActiveDockToolId({
+        activeTool,
+        selectionMode,
+        penStyle: inkSettings.penStyle,
+        eraserMode: inkSettings.eraserMode,
+        shapeType: shapeSettings.shapeType,
+        activeMathsTool,
+        tangentShowTangent: tangentToolState.showTangent,
+        tangentShowNormal: tangentToolState.showNormal,
+      });
   const activeToolEntry = findDockToolById(activeDockToolId);
 
   const anyInstrumentVisible =
-    instruments.ruler.visible ||
-    rulerVisible ||
-    instruments.protractor.visible ||
-    instruments.compass.visible;
+    !isReferenceView &&
+    (instruments.ruler.visible ||
+      rulerVisible ||
+      (activeView !== 'writing' && (instruments.protractor.visible || instruments.compass.visible)));
 
   const isToolActive = (tool: DockToolEntry): boolean => {
-    if (tool.id === 'inst-ruler') return instruments.ruler.visible;
-    if (tool.id === 'inst-cm-ruler') return rulerVisible;
-    if (tool.id === 'inst-protractor') return instruments.protractor.visible;
-    if (tool.id === 'inst-compass') return instruments.compass.visible;
+    if (!isReferenceView) {
+      if (tool.id === 'inst-ruler') return instruments.ruler.visible;
+      if (tool.id === 'inst-cm-ruler') return rulerVisible;
+      if (tool.id === 'inst-protractor') return instruments.protractor.visible;
+      if (tool.id === 'inst-compass') return instruments.compass.visible;
+    }
     return activeDockToolId === tool.id;
   };
 
@@ -437,10 +510,14 @@ export function ToolDock({ slot }: ToolDockProps) {
     return activeToolEntry?.group === groupId;
   };
 
-  const visibleGroups: DockGroupMeta[] = getVisibleDockGroups().filter(
+  const visibleGroups: DockGroupMeta[] = getVisibleDockGroupsForView(activeView).filter(
     (g) => !dock.hiddenGroups.includes(g.id),
   );
+  const allowedInViewIds = new Set(
+    visibleGroups.flatMap((g) => getDockToolsByGroupForView(g.id, activeView).map((t) => t.id)),
+  );
   const pinnedTools: DockToolEntry[] = normalizePinnedTools(dock.pinnedTools)
+    .filter((id) => allowedInViewIds.has(id))
     .map((id) => findDockToolById(id))
     .filter((entry): entry is DockToolEntry => Boolean(entry));
 
@@ -502,7 +579,7 @@ export function ToolDock({ slot }: ToolDockProps) {
   const renderGroupMenuPortal = () => {
     if (!activeGroupMenu || !groupMenuLayout || typeof document === 'undefined') return null;
     const meta = visibleGroups.find((g) => g.id === activeGroupMenu);
-    const tools = getDockToolsByGroup(activeGroupMenu);
+    const tools = getDockToolsByGroupForView(activeGroupMenu, activeView);
     const isSheet = groupMenuLayout.mode === 'bottom-sheet';
 
     const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -616,7 +693,7 @@ export function ToolDock({ slot }: ToolDockProps) {
                     role="menuitem"
                     data-group-menuitem="true"
                     onClick={() => {
-                      activateDockTool(tool.id);
+                      handleActivateToolForCurrentView(tool.id);
                       setOpenMenuId(null);
                     }}
                     className="flex min-h-[44px] flex-1 items-center gap-2.5 rounded px-2 py-1.5 text-left hover:opacity-85"
@@ -920,7 +997,46 @@ export function ToolDock({ slot }: ToolDockProps) {
     );
   };
 
+  if (layout.focusMode) {
+    return null;
+  }
+
   if (dock.collapsed) {
+    if (!isFloating && (effectiveSlot === 'left' || effectiveSlot === 'right')) {
+      return (
+        <aside
+          ref={dockRef}
+          {...dockContextTrigger}
+          role="toolbar"
+          aria-label="Collapsed tool dock"
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`flex w-10 shrink-0 flex-col items-center py-2 ${
+            effectiveSlot === 'left' ? 'border-r' : 'border-l'
+          }`}
+          style={{
+            backgroundColor: palette.surfaceBg,
+            borderColor: palette.borderColor,
+            color: palette.textPrimary,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setDockCollapsed(false)}
+            aria-label="Expand tool dock"
+            title="Expand tool dock"
+            className="inline-flex h-8 w-8 items-center justify-center rounded border hover:opacity-90"
+            style={{
+              backgroundColor: palette.accent,
+              borderColor: palette.accent,
+              color: palette.accentContrast,
+            }}
+          >
+            <Wrench className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </aside>
+      );
+    }
+
     return (
       <div
         ref={dockRef}
@@ -1143,7 +1259,7 @@ export function ToolDock({ slot }: ToolDockProps) {
                 <button
                   key={`pin-${tool.id}`}
                   type="button"
-                  onClick={() => activateDockTool(tool.id)}
+                  onClick={() => handleActivateToolForCurrentView(tool.id)}
                   title={`${tool.label}${tool.shortcut ? ` (${tool.shortcut})` : ''} — Pinned favourite`}
                   aria-label={`${tool.label} (Pinned favourite)`}
                   aria-pressed={active}
@@ -1226,7 +1342,7 @@ export function ToolDock({ slot }: ToolDockProps) {
                       longPressFiredRef.current = false;
                       return;
                     }
-                    activateDockTool(lastTool.id);
+                    handleActivateToolForCurrentView(lastTool.id);
                   }}
                   title={`${lastTool.label}${lastTool.shortcut ? ` (${lastTool.shortcut})` : ''} — ${group.label} (hold or tap arrow for more)`}
                   aria-label={`${group.shortLabel}: ${lastTool.label}`}

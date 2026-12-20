@@ -18,6 +18,7 @@ import {
   FilePlus2,
   FolderCog,
   Group,
+  Hand,
   Highlighter,
   Lock,
   MapPin,
@@ -33,6 +34,7 @@ import {
   PanelRight,
   PanelTop,
   Pencil,
+  Redo2,
   RotateCcw,
   RotateCw,
   Scissors,
@@ -44,14 +46,19 @@ import {
   Tag,
   Trash2,
   Type,
+  Undo2,
   Ungroup,
   Unlock,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
+  QUICK_TOOLS_STRIP,
   buildContextMenuItems,
   computeContextMenuPosition,
   type ContextMenuIconName,
   type ContextMenuItem,
+  type QuickToolStripId,
 } from '../core/contextMenu';
 import { anchorToPageMm } from '../core/geometry';
 import {
@@ -59,6 +66,7 @@ import {
   snapGraphPointToGrid,
 } from '../core/scalesAndAxes';
 import { resolveThemePalette } from '../core/themes';
+import { getViewPanelPrefs, resolveActiveWorkspaceView } from '../core/workspace';
 import {
   EQUATION_PALETTE,
   type EquationLineStyle,
@@ -189,8 +197,38 @@ function ContextMenuIcon({ icon }: { icon: ContextMenuIconName }) {
       return <Move className={cls} aria-hidden="true" />;
     case 'reset':
       return <RotateCcw className={cls} aria-hidden="true" />;
+    case 'panels':
+      return <PanelRight className={cls} aria-hidden="true" />;
     case 'trash':
       return <Trash2 className={cls} aria-hidden="true" />;
+  }
+}
+
+function QuickToolIcon({ id }: { id: QuickToolStripId }) {
+  const cls = 'h-3.5 w-3.5';
+  switch (id) {
+    case 'select':
+      return <MousePointerClick className={cls} aria-hidden="true" />;
+    case 'hand':
+      return <Hand className={cls} aria-hidden="true" />;
+    case 'pen':
+      return <Pencil className={cls} aria-hidden="true" />;
+    case 'highlighter':
+      return <Highlighter className={cls} aria-hidden="true" />;
+    case 'eraser':
+      return <Eraser className={cls} aria-hidden="true" />;
+    case 'text':
+      return <Type className={cls} aria-hidden="true" />;
+    case 'undo':
+      return <Undo2 className={cls} aria-hidden="true" />;
+    case 'redo':
+      return <Redo2 className={cls} aria-hidden="true" />;
+    case 'zoom-in':
+      return <ZoomIn className={cls} aria-hidden="true" />;
+    case 'zoom-out':
+      return <ZoomOut className={cls} aria-hidden="true" />;
+    case 'fit':
+      return <Maximize2 className={cls} aria-hidden="true" />;
   }
 }
 
@@ -199,6 +237,13 @@ export function ContextMenuPortal() {
   const notebook = useAppStore((s) => s.notebook);
   const appearance = useAppStore((s) => s.appearance);
   const layout = useAppStore((s) => s.layout);
+  const activeTool = useAppStore((s) => s.activeTool);
+  const activePageKind = useAppStore((s) => s.activePageKind);
+  const pdfTool = useAppStore((s) => s.pdfTool);
+  const undoStack = useAppStore((s) => s.undoStack);
+  const redoStack = useAppStore((s) => s.redoStack);
+  const referenceUndoStack = useAppStore((s) => s.referenceUndoStack);
+  const referenceRedoStack = useAppStore((s) => s.referenceRedoStack);
   const dock = useAppStore((s) => s.dock);
   const teaching = useAppStore((s) => s.teaching);
   const clipboardObjects = useAppStore((s) => s.clipboardObjects);
@@ -212,6 +257,10 @@ export function ContextMenuPortal() {
   const pdfStrokeColor = useAppStore((s) => s.pdfStrokeColor);
   const pdfStickyColor = useAppStore((s) => s.pdfStickyColor);
 
+  const undo = useAppStore((s) => s.undo);
+  const redo = useAppStore((s) => s.redo);
+  const zoomPanelByFactor = useAppStore((s) => s.zoomPanelByFactor);
+  const updateViewPanelPrefs = useAppStore((s) => s.updateViewPanelPrefs);
   const closeContextMenu = useAppStore((s) => s.closeContextMenu);
   const openConfirmDialog = useAppStore((s) => s.openConfirmDialog);
   const openPointEditModal = useAppStore((s) => s.openPointEditModal);
@@ -284,6 +333,8 @@ export function ContextMenuPortal() {
 
   const setDockPosition = useAppStore((s) => s.setDockPosition);
   const resetDockPosition = useAppStore((s) => s.resetDockPosition);
+
+  const activeView = resolveActiveWorkspaceView(layout);
 
   const palette = resolveThemePalette(appearance);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -899,6 +950,17 @@ export function ContextMenuPortal() {
         return;
       }
 
+      case 'ref-toggle-panels': {
+        const refPrefs = getViewPanelPrefs(layout, 'reference');
+        const nextOpen = !refPrefs.sidePanelOpen;
+        updateViewPanelPrefs('reference', {
+          sidePanelOpen: nextOpen,
+          optionsBarCollapsed: !nextOpen,
+          dockCollapsed: !nextOpen,
+        });
+        return;
+      }
+
       case 'thumb-rename': {
         if (t.area === 'page-thumbnail') {
           openPageRenameModal(t.pageId);
@@ -1329,6 +1391,120 @@ export function ContextMenuPortal() {
       );
     });
 
+  const isRefContext =
+    activeView === 'reference' || contextMenu.target.area === 'reference';
+  const canUndoQuick = isRefContext
+    ? referenceUndoStack.length > 0 || undoStack.length > 0
+    : undoStack.length > 0;
+  const canRedoQuick = isRefContext
+    ? referenceRedoStack.length > 0 || redoStack.length > 0
+    : redoStack.length > 0;
+  const targetSlot: 'graph' | 'writing' =
+    activeView === 'writing'
+      ? 'writing'
+      : activeView === 'graph'
+        ? 'graph'
+        : activePageKind;
+
+  const isQuickToolActive = (id: QuickToolStripId): boolean => {
+    if (isRefContext) {
+      switch (id) {
+        case 'select':
+          return pdfTool === 'select';
+        case 'hand':
+          return pdfTool === 'hand';
+        case 'pen':
+          return pdfTool === 'pen' || pdfTool === 'pencil';
+        case 'highlighter':
+          return pdfTool === 'highlighter';
+        case 'eraser':
+          return pdfTool === 'eraser';
+        case 'text':
+          return pdfTool === 'text';
+        default:
+          return false;
+      }
+    }
+    switch (id) {
+      case 'select':
+        return activeTool === 'interact';
+      case 'hand':
+        return activeTool === 'hand';
+      case 'pen':
+        return activeTool === 'pen';
+      case 'highlighter':
+        return activeTool === 'highlighter';
+      case 'eraser':
+        return activeTool === 'eraser';
+      case 'text':
+        return activeTool === 'text';
+      default:
+        return false;
+    }
+  };
+
+  const handleQuickTool = (id: QuickToolStripId) => {
+    closeContextMenu();
+    if (id === 'undo') {
+      undo();
+      return;
+    }
+    if (id === 'redo') {
+      redo();
+      return;
+    }
+    if (id === 'zoom-in') {
+      if (isRefContext) {
+        const baseZoom = referenceDoc?.zoom ?? 1;
+        const nextZoom = Math.min(4, Number((baseZoom * 1.2).toFixed(2)));
+        setReferenceViewState({ fitMode: 'custom', zoom: nextZoom });
+      } else {
+        zoomPanelByFactor(targetSlot, 1.2);
+      }
+      return;
+    }
+    if (id === 'zoom-out') {
+      if (isRefContext) {
+        const baseZoom = referenceDoc?.zoom ?? 1;
+        const nextZoom = Math.max(0.25, Number((baseZoom / 1.2).toFixed(2)));
+        setReferenceViewState({ fitMode: 'custom', zoom: nextZoom });
+      } else {
+        zoomPanelByFactor(targetSlot, 1 / 1.2);
+      }
+      return;
+    }
+    if (id === 'fit') {
+      if (isRefContext) {
+        setReferenceViewState({ fitMode: 'fit-page' });
+      } else {
+        fitPanelPage(targetSlot);
+      }
+      return;
+    }
+
+    if (isRefContext) {
+      const pdfMap: Record<'select' | 'hand' | 'pen' | 'highlighter' | 'eraser' | 'text', 'select' | 'hand' | 'pen' | 'highlighter' | 'eraser' | 'text'> = {
+        select: 'select',
+        hand: 'hand',
+        pen: 'pen',
+        highlighter: 'highlighter',
+        eraser: 'eraser',
+        text: 'text',
+      };
+      setPdfTool(pdfMap[id]);
+    } else {
+      const canvasMap: Record<'select' | 'hand' | 'pen' | 'highlighter' | 'eraser' | 'text', 'interact' | 'hand' | 'pen' | 'highlighter' | 'eraser' | 'text'> = {
+        select: 'interact',
+        hand: 'hand',
+        pen: 'pen',
+        highlighter: 'highlighter',
+        eraser: 'eraser',
+        text: 'text',
+      };
+      setActiveTool(canvasMap[id]);
+    }
+  };
+
   return createPortal(
     <div
       ref={menuRef}
@@ -1338,7 +1514,7 @@ export function ContextMenuPortal() {
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={handleMenuKeyDown}
-      className="fixed z-[90] min-w-[244px] max-w-[320px] overflow-y-auto rounded border p-1.5 shadow-[0_14px_34px_rgba(15,23,42,0.28)]"
+      className="fixed z-[90] min-w-[280px] max-w-[336px] overflow-y-auto rounded border p-1.5 shadow-[0_14px_34px_rgba(15,23,42,0.28)]"
       style={{
         left: `${pos.left}px`,
         top: `${pos.top}px`,
@@ -1348,6 +1524,48 @@ export function ContextMenuPortal() {
         color: palette.textPrimary,
       }}
     >
+      <div
+        role="toolbar"
+        aria-label="Quick tools"
+        className="mb-1.5 flex flex-wrap items-center gap-0.5 border-b pb-1.5"
+        style={{ borderColor: palette.borderColor }}
+      >
+        {QUICK_TOOLS_STRIP.map((qt) => {
+          const disabled =
+            (qt.id === 'undo' && !canUndoQuick) ||
+            (qt.id === 'redo' && !canRedoQuick);
+          const active = isQuickToolActive(qt.id);
+          return (
+            <button
+              key={qt.id}
+              type="button"
+              data-cm-action="true"
+              data-quick-tool={qt.id}
+              disabled={disabled}
+              title={qt.shortcut ? `${qt.label} (${qt.shortcut})` : qt.label}
+              aria-label={qt.shortcut ? `${qt.label} (${qt.shortcut})` : qt.label}
+              aria-pressed={active || undefined}
+              onClick={() => handleQuickTool(qt.id)}
+              className="flex h-7 w-7 items-center justify-center rounded border transition-colors hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--gb-accent)] disabled:cursor-not-allowed disabled:opacity-35"
+              style={
+                active
+                  ? {
+                      backgroundColor: palette.accent,
+                      borderColor: palette.accent,
+                      color: palette.accentContrast,
+                    }
+                  : {
+                      backgroundColor: 'transparent',
+                      borderColor: 'transparent',
+                      color: palette.textPrimary,
+                    }
+              }
+            >
+              <QuickToolIcon id={qt.id} />
+            </button>
+          );
+        })}
+      </div>
       {renderSection(items)}
     </div>,
     document.body,

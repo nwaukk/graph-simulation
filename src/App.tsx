@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, Minimize2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ContextMenuPortal } from './components/ContextMenuPortal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { MobileViewTabBar } from './components/MobileViewTabBar';
+import { OptionsBar } from './components/OptionsBar';
 import { PointEditDialog } from './components/PointEditDialog';
+import { StatusBar } from './components/StatusBar';
 import { TopBar } from './components/TopBar';
 import { resolvePageContextTarget } from './core/contextMenu';
 import { graphToMm, mmToScreen } from './core/coordinates';
@@ -13,6 +16,7 @@ import { resolveThemePalette } from './core/themes';
 import { getAnimationStepCount } from './core/teaching';
 import type { ImageObject, TextObject } from './core/types';
 import { usePrefersReducedMotion } from './core/useReducedMotion';
+import { resolveActiveWorkspaceView } from './core/workspace';
 import { AppearanceDialog } from './features/appearance/AppearanceDialog';
 import { FindToolPalette } from './features/dock/FindToolPalette';
 import { ToolDock } from './features/dock/ToolDock';
@@ -94,6 +98,12 @@ export default function App() {
   const activeGraphPageId = useAppStore((s) => s.activeGraphPageId);
   const activeRuledPageId = useAppStore((s) => s.activeRuledPageId);
   const openContextMenu = useAppStore((s) => s.openContextMenu);
+  const layout = useAppStore((s) => s.layout);
+  const setActiveWorkspaceView = useAppStore((s) => s.setActiveWorkspaceView);
+  const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
+  const setActiveGraphPage = useAppStore((s) => s.setActiveGraphPage);
+  const setActiveRuledPage = useAppStore((s) => s.setActiveRuledPage);
+  const setReferencePage = useAppStore((s) => s.setReferencePage);
   const teaching = useAppStore((s) => s.teaching);
   const exitPresentationMode = useAppStore((s) => s.exitPresentationMode);
   const setAnimationPlaying = useAppStore((s) => s.setAnimationPlaying);
@@ -451,6 +461,69 @@ export default function App() {
         return;
       }
 
+      if (e.altKey && !mod) {
+        if (e.key === '1') {
+          e.preventDefault();
+          setActiveWorkspaceView('graph');
+          return;
+        }
+        if (e.key === '2') {
+          e.preventDefault();
+          setActiveWorkspaceView('writing');
+          return;
+        }
+        if (e.key === '3') {
+          e.preventDefault();
+          setActiveWorkspaceView('reference');
+          return;
+        }
+        if (e.key === '4') {
+          e.preventDefault();
+          setActiveWorkspaceView('split');
+          return;
+        }
+      }
+
+      if ((e.key === 'PageUp' || e.key === 'PageDown') && !mod && !e.altKey) {
+        const st = useAppStore.getState();
+        const activeView = resolveActiveWorkspaceView(st.layout);
+        const delta = e.key === 'PageUp' ? -1 : 1;
+        if (activeView === 'reference') {
+          if (st.referenceDoc && st.referenceDoc.pageCount > 1) {
+            e.preventDefault();
+            const nextPage = Math.max(
+              1,
+              Math.min(st.referenceDoc.pageCount, st.referenceDoc.currentPage + delta),
+            );
+            setReferencePage(nextPage);
+          }
+          return;
+        }
+        const kind: 'graph' | 'ruled' =
+          activeView === 'writing'
+            ? 'ruled'
+            : activeView === 'graph'
+              ? 'graph'
+              : st.activePageKind === 'writing'
+                ? 'ruled'
+                : 'graph';
+        const pages = st.notebook.pages.filter((p) => p.kind === kind);
+        if (pages.length > 1) {
+          const currentId = kind === 'graph' ? st.activeGraphPageId : st.activeRuledPageId;
+          const currentIdx = Math.max(0, pages.findIndex((p) => p.id === currentId));
+          const nextIdx = Math.max(0, Math.min(pages.length - 1, currentIdx + delta));
+          if (nextIdx !== currentIdx) {
+            e.preventDefault();
+            if (kind === 'graph') {
+              setActiveGraphPage(pages[nextIdx].id);
+            } else {
+              setActiveRuledPage(pages[nextIdx].id);
+            }
+          }
+          return;
+        }
+      }
+
       if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         zoomPanelByFactor(activePageKind, 1.2);
@@ -477,6 +550,9 @@ export default function App() {
         } else if (lower === 'l') {
           e.preventDefault();
           setActiveTool('line');
+        } else if (lower === 'f') {
+          e.preventDefault();
+          toggleFocusMode();
         }
       }
     };
@@ -618,13 +694,18 @@ export default function App() {
     redo,
     selectAllPageObjects,
     selectedObjectIds,
+    setActiveGraphPage,
     setActiveModal,
+    setActiveRuledPage,
     setActiveTool,
+    setActiveWorkspaceView,
     setFindToolOpen,
     setOpenMenuId,
+    setReferencePage,
     setSelectedObjectIds,
     setSpacePanActive,
     teaching.presentationMode,
+    toggleFocusMode,
     undo,
     ungroupSelectedObjects,
     zoomPanelByFactor,
@@ -641,6 +722,7 @@ export default function App() {
       {!teaching.presentationMode && (
         <TopBar isFullscreen={isFullscreen} onToggleFullscreen={toggleFullscreen} />
       )}
+      {!teaching.presentationMode && !layout.focusMode && <OptionsBar />}
 
       {saveError && (
         <div
@@ -803,6 +885,27 @@ export default function App() {
               onToggleFullscreen={toggleFullscreen}
             />
           </ErrorBoundary>
+
+          {!teaching.presentationMode && !layout.focusMode && <StatusBar />}
+          {!teaching.presentationMode && !layout.focusMode && <MobileViewTabBar />}
+
+          {!teaching.presentationMode && layout.focusMode && (
+            <button
+              type="button"
+              onClick={toggleFocusMode}
+              title="Exit focus mode (F)"
+              aria-label="Exit focus mode (F)"
+              className="fixed bottom-4 right-4 z-50 inline-flex min-h-[40px] items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-bold shadow-md transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-accent)]"
+              style={{
+                backgroundColor: palette.surfaceBg,
+                borderColor: palette.borderColor,
+                color: palette.textPrimary,
+              }}
+            >
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Exit focus (F)</span>
+            </button>
+          )}
         </div>
       )}
 

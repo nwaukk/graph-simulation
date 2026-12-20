@@ -1,5 +1,17 @@
 export type ViewMode = 'split' | 'graph-only' | 'writing-only' | 'graph-and-solver';
 
+export type ActiveWorkspaceView = 'graph' | 'writing' | 'reference' | 'split';
+
+export type ReferenceScrollMode = 'single' | 'continuous';
+
+export interface ViewPanelPrefs {
+  dockCollapsed: boolean;
+  optionsBarCollapsed: boolean;
+  sidePanelOpen: boolean;
+  sidePanelWidthPx: number;
+  activeTab: string;
+}
+
 export type ReferenceLayoutMode =
   | 'pdf-left'
   | 'pdf-above'
@@ -58,6 +70,10 @@ export interface DockConfig {
 
 export interface WorkspaceLayoutConfig {
   viewMode: ViewMode;
+  activeView?: ActiveWorkspaceView;
+  focusMode?: boolean;
+  referenceScrollMode?: ReferenceScrollMode;
+  panelPrefsByView?: Partial<Record<ActiveWorkspaceView, ViewPanelPrefs>>;
   splitSizes: {
     graph: number;
     writing: number;
@@ -93,9 +109,85 @@ export function createDefaultDockConfig(): DockConfig {
   };
 }
 
+export function createDefaultViewPanelPrefs(): Record<ActiveWorkspaceView, ViewPanelPrefs> {
+  return {
+    graph: {
+      dockCollapsed: false,
+      optionsBarCollapsed: false,
+      sidePanelOpen: false,
+      sidePanelWidthPx: 272,
+      activeTab: 'pages',
+    },
+    writing: {
+      dockCollapsed: false,
+      optionsBarCollapsed: false,
+      sidePanelOpen: true,
+      sidePanelWidthPx: 280,
+      activeTab: 'pages',
+    },
+    reference: {
+      dockCollapsed: false,
+      optionsBarCollapsed: false,
+      sidePanelOpen: true,
+      sidePanelWidthPx: 288,
+      activeTab: 'thumbnails',
+    },
+    split: {
+      dockCollapsed: false,
+      optionsBarCollapsed: false,
+      sidePanelOpen: false,
+      sidePanelWidthPx: 272,
+      activeTab: 'pages',
+    },
+  };
+}
+
+export function resolveActiveWorkspaceView(layout: WorkspaceLayoutConfig): ActiveWorkspaceView {
+  if (
+    layout.activeView === 'graph' ||
+    layout.activeView === 'writing' ||
+    layout.activeView === 'reference' ||
+    layout.activeView === 'split'
+  ) {
+    return layout.activeView;
+  }
+  if (layout.referenceOpen && (layout.referenceLayout === 'pdf-only' || layout.referenceLayout === 'pdf-annotate')) {
+    return 'reference';
+  }
+  if (layout.viewMode === 'writing-only') return 'writing';
+  if (layout.viewMode === 'graph-only') return 'graph';
+  return 'split';
+}
+
+export function getViewPanelPrefs(
+  layout: WorkspaceLayoutConfig,
+  view: ActiveWorkspaceView,
+): ViewPanelPrefs {
+  const defaults = createDefaultViewPanelPrefs()[view];
+  const saved = layout.panelPrefsByView?.[view];
+  if (!saved) return defaults;
+  return {
+    dockCollapsed: typeof saved.dockCollapsed === 'boolean' ? saved.dockCollapsed : defaults.dockCollapsed,
+    optionsBarCollapsed:
+      typeof saved.optionsBarCollapsed === 'boolean'
+        ? saved.optionsBarCollapsed
+        : defaults.optionsBarCollapsed,
+    sidePanelOpen: typeof saved.sidePanelOpen === 'boolean' ? saved.sidePanelOpen : defaults.sidePanelOpen,
+    sidePanelWidthPx:
+      typeof saved.sidePanelWidthPx === 'number' && Number.isFinite(saved.sidePanelWidthPx)
+        ? Math.max(220, Math.min(440, Math.round(saved.sidePanelWidthPx)))
+        : defaults.sidePanelWidthPx,
+    activeTab: typeof saved.activeTab === 'string' && saved.activeTab ? saved.activeTab : defaults.activeTab,
+  };
+}
+
 export function createDefaultWorkspaceLayout(): WorkspaceLayoutConfig {
   return {
     viewMode: 'split',
+    activeView: 'split',
+    focusMode: false,
+    referenceScrollMode: 'single',
+    panelPrefsByView: createDefaultViewPanelPrefs(),
     splitSizes: {
       graph: 50,
       writing: 50,

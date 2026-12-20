@@ -28,6 +28,8 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
   const openUserGuide = useAppStore((s) => s.openUserGuide);
   const setReferenceOpen = useAppStore((s) => s.setReferenceOpen);
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const setActiveWorkspaceView = useAppStore((s) => s.setActiveWorkspaceView);
+  const requestExportAnnotatedPdf = useAppStore((s) => s.requestExportAnnotatedPdf);
   const setDataDrawerOpen = useAppStore((s) => s.setDataDrawerOpen);
   const setDataDrawerTab = useAppStore((s) => s.setDataDrawerTab);
   const setActiveSolverTab = useAppStore((s) => s.setActiveSolverTab);
@@ -92,26 +94,27 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
         case 'cmd-file-export-print':
           setActiveModal('export-print');
           return;
+        case 'cmd-file-export-annotated-pdf':
+          setActiveWorkspaceView('reference');
+          requestExportAnnotatedPdf();
+          return;
 
         // VIEW
         case 'cmd-view-split':
-          if (layout.referenceOpen) setReferenceOpen(false);
-          setViewMode('split');
+          setActiveWorkspaceView('split');
           return;
         case 'cmd-view-graph-only':
-          if (layout.referenceOpen) setReferenceOpen(false);
-          setViewMode('graph-only');
+          setActiveWorkspaceView('graph');
           return;
         case 'cmd-view-writing-only':
-          if (layout.referenceOpen) setReferenceOpen(false);
-          setViewMode('writing-only');
+          setActiveWorkspaceView('writing');
           return;
         case 'cmd-view-graph-solver':
           if (layout.referenceOpen) setReferenceOpen(false);
           setViewMode('graph-and-solver');
           return;
         case 'cmd-view-reference-panel':
-          setReferenceOpen(!layout.referenceOpen);
+          setActiveWorkspaceView(layout.referenceOpen ? 'split' : 'reference');
           return;
         case 'cmd-view-equations-drawer':
           setDataDrawerOpen(!dataDrawerOpen);

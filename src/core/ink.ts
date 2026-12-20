@@ -47,11 +47,17 @@ export const INK_ERASER_RADII_MM = [
   { label: 'Large', mm: 8.0 },
 ] as const;
 
+export function clampInkOpacity(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 1;
+  return Math.max(0.15, Math.min(1, Number(raw.toFixed(2))));
+}
+
 export function createDefaultInkSettings(): InkToolSettings {
   return {
     penStyle: 'fountain',
     penColor: '#1B2A4A',
     penWidthMm: 0.55,
+    penOpacity: 1,
     highlighterColor: '#FACC15',
     highlighterWidthMm: 5.5,
     eraserMode: 'stroke',

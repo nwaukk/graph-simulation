@@ -140,7 +140,41 @@ export type ContextMenuIconName =
   | 'dock-bottom'
   | 'float'
   | 'reset'
+  | 'panels'
   | 'trash';
+
+export type QuickToolStripId =
+  | 'select'
+  | 'hand'
+  | 'pen'
+  | 'highlighter'
+  | 'eraser'
+  | 'text'
+  | 'undo'
+  | 'redo'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'fit';
+
+export interface QuickToolStripItem {
+  id: QuickToolStripId;
+  label: string;
+  shortcut?: string;
+}
+
+export const QUICK_TOOLS_STRIP: ReadonlyArray<QuickToolStripItem> = [
+  { id: 'select', label: 'Select', shortcut: 'V' },
+  { id: 'hand', label: 'Hand', shortcut: 'Space' },
+  { id: 'pen', label: 'Pen', shortcut: 'P' },
+  { id: 'highlighter', label: 'Highlighter', shortcut: 'H' },
+  { id: 'eraser', label: 'Eraser', shortcut: 'E' },
+  { id: 'text', label: 'Text' },
+  { id: 'undo', label: 'Undo', shortcut: 'Ctrl+Z' },
+  { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Y' },
+  { id: 'zoom-in', label: 'Zoom in', shortcut: '+' },
+  { id: 'zoom-out', label: 'Zoom out', shortcut: '−' },
+  { id: 'fit', label: 'Fit', shortcut: '0' },
+];
 
 export type ContextMenuSection = 'clipboard' | 'area' | 'destructive';
 
@@ -926,6 +960,13 @@ export function buildContextMenuItems(
           id: 'ref-fit-width',
           label: 'Fit width',
           icon: 'fit-width',
+        },
+        {
+          kind: 'action',
+          section: 'area',
+          id: 'ref-toggle-panels',
+          label: 'Show or hide panels',
+          icon: 'panels',
         },
       ];
     }

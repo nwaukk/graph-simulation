@@ -23,6 +23,7 @@ import {
   undoLastCommand,
 } from './commands';
 import {
+  QUICK_TOOLS_STRIP,
   buildContextMenuItems,
   computeContextMenuPosition,
   hitTestEquationCurveMm,
@@ -76,6 +77,7 @@ import {
 import { createDefaultDataTableState, createDefaultNotebook } from './defaults';
 import {
   applyEraserToStrokesMm,
+  clampInkOpacity,
   getStrokeOutlineMm,
   shouldAcceptInkPointer,
 } from './ink';
@@ -141,7 +143,11 @@ import {
   type RuledPage,
   type ShapeObject,
 } from './types';
-import { clampFloatingDockPosition } from './workspace';
+import {
+  clampFloatingDockPosition,
+  getViewPanelPrefs,
+  resolveActiveWorkspaceView,
+} from './workspace';
 import {
   buildConstructionScene,
   computeDynamicDemoSnapshot,
@@ -185,8 +191,10 @@ import {
   TOP_MENU_COMMANDS,
   TOP_MENU_ORDER,
   getDockToolsByGroup,
+  getDockToolsByGroupForView,
   getTopMenuCommands,
   getVisibleDockGroups,
+  getVisibleDockGroupsForView,
   normalizeLastUsedByGroup,
   normalizePinnedTools,
   resolveActiveDockToolId,
@@ -3269,6 +3277,155 @@ export function runSelfTests(): SelfTestSuiteResult {
       passed,
       expected: 'Group select & multi-select preserve; point/curve hit; lock skips erase; ImageObject + Clear/Rename undo ok',
       actual: `grp=${groupAutoSelected}, keepSel=${preservesSelection}, hitPtCurve=${hitPointAndCurveOk}, lock=${lockProtectsStroke}, img=${imgOk}, clearUndo=${clearedOk && undoClearOk}, renameUndo=${renameOk && undoRenameOk}`,
+    });
+  }
+
+  // New Views: Writing & Reference view tool filtering, panel prefs, quick strip, ink opacity, page insert/delete undo, 400% zoom round-trip
+  {
+    const writingGroups = getVisibleDockGroupsForView('writing');
+    const refGroups = getVisibleDockGroupsForView('reference');
+    const writingGraphTools = getDockToolsByGroupForView('graph', 'writing');
+    const refGraphTools = getDockToolsByGroupForView('graph', 'reference');
+    const writingInstruments = getDockToolsByGroupForView('instruments', 'writing').map((t) => t.id);
+    const refInstruments = getDockToolsByGroupForView('instruments', 'reference');
+
+    const toolFilterOk =
+      !writingGroups.some((g) => g.id === 'graph') &&
+      !refGroups.some((g) => g.id === 'graph') &&
+      !refGroups.some((g) => g.id === 'instruments') &&
+      writingGraphTools.length === 0 &&
+      refGraphTools.length === 0 &&
+      refInstruments.length === 0 &&
+      writingInstruments.every((id) => id === 'inst-ruler' || id === 'inst-cm-ruler') &&
+      writingInstruments.length === 2;
+
+    const mappedWriting = resolveActiveWorkspaceView({
+      viewMode: 'writing-only',
+      splitSizes: { graph: 50, writing: 50 },
+      hiddenPanels: { graph: false, writing: false },
+      mobileActiveTab: 'writing',
+    });
+    const clampedPrefs = getViewPanelPrefs(
+      {
+        viewMode: 'split',
+        activeView: 'reference',
+        splitSizes: { graph: 50, writing: 50 },
+        hiddenPanels: { graph: false, writing: false },
+        mobileActiveTab: 'reference',
+        panelPrefsByView: {
+          reference: {
+            dockCollapsed: false,
+            optionsBarCollapsed: false,
+            sidePanelOpen: true,
+            sidePanelWidthPx: 999,
+            activeTab: 'notes',
+          },
+        },
+      },
+      'reference',
+    );
+    const prefsOk =
+      mappedWriting === 'writing' &&
+      clampedPrefs.sidePanelWidthPx === 440 &&
+      clampedPrefs.activeTab === 'notes';
+
+    const expectedQuickOrder = [
+      'select',
+      'hand',
+      'pen',
+      'highlighter',
+      'eraser',
+      'text',
+      'undo',
+      'redo',
+      'zoom-in',
+      'zoom-out',
+      'fit',
+    ];
+    const quickStripOk =
+      QUICK_TOOLS_STRIP.length === 11 &&
+      QUICK_TOOLS_STRIP.every((item, idx) => item.id === expectedQuickOrder[idx]);
+
+    const refMenuItems = buildContextMenuItems(
+      {
+        area: 'reference',
+        pageNumber: 1,
+        pdfPoint: { x: 100, y: 120 },
+        selectedText: '',
+      },
+      {
+        hasObjectClipboard: false,
+        hasTableClipboard: false,
+        hideCoordinates: false,
+        hideSolutions: false,
+        analysisVisibleForEquationId: null,
+        pointHasProjection: false,
+        dataTableRowHasContent: false,
+        referenceCanRotate: true,
+        dockPosition: 'left',
+        panelIsMaximised: false,
+        panelCanHide: true,
+      },
+    );
+    const refMenuHasToggle = refMenuItems.some((item) => item.id === 'ref-toggle-panels');
+
+    const opacityOk =
+      approxEqual(clampInkOpacity(0.02), 0.15, 1e-6) &&
+      approxEqual(clampInkOpacity(1.8), 1, 1e-6) &&
+      approxEqual(clampInkOpacity(Number.NaN), 1, 1e-6) &&
+      approxEqual(clampInkOpacity(0.65), 0.65, 1e-6);
+
+    // Insert-after page command + delete + undo restore preserves IDs & order
+    const nb = createDefaultNotebook('2026-12-20T00:00:00.000Z');
+    const newPage = createBlankGraphPage(nb.pages.length + 1);
+    let hist = {
+      notebook: nb,
+      undoStack: [],
+      redoStack: [],
+    } as ReturnType<typeof applyCommand>;
+    const originalIds = nb.pages.map((p) => p.id);
+    hist = applyCommand(hist, createAddPageCommand(newPage, 1));
+    const insertedAt1 = hist.notebook.pages[1]?.id === newPage.id;
+    hist = applyCommand(hist, createDeletePageCommand(newPage, 1));
+    const deletedBack = hist.notebook.pages.length === originalIds.length;
+    hist = undoLastCommand(hist);
+    const undoRestored =
+      hist.notebook.pages.length === originalIds.length + 1 &&
+      hist.notebook.pages[1]?.id === newPage.id;
+
+    // Coordinate round-trip at 400% zoom with non-zero pan & custom viewport density
+    const view400 = {
+      panX: -183.4,
+      panY: 92.75,
+      zoom: 4.0,
+      pxPerMm: DEFAULT_PX_PER_MM * 1.12,
+    };
+    const testPtMm = { xMm: 137.45, yMm: 214.8 };
+    const screenPt = mmToScreen(testPtMm, view400);
+    const roundTripMm = screenToMm(screenPt, view400);
+    const zoom400ErrMm = Math.hypot(
+      roundTripMm.xMm - testPtMm.xMm,
+      roundTripMm.yMm - testPtMm.yMm,
+    );
+    const zoom400Ok = zoom400ErrMm < 0.001;
+
+    const passed =
+      toolFilterOk &&
+      prefsOk &&
+      quickStripOk &&
+      refMenuHasToggle &&
+      opacityOk &&
+      insertedAt1 &&
+      deletedBack &&
+      undoRestored &&
+      zoom400Ok;
+
+    cases.push({
+      id: 'new-views-writing-reference-and-400pct',
+      name: 'Writing/Reference tool filtering, panel prefs, quick strip, ink opacity, insert/delete/undo page & 400% zoom round-trip',
+      passed,
+      expected: 'No graph tools in Writing/Reference; prefs clamped; 11 quick tools + ref toggle; opacity clamped; page undo ok; 400% err < 0.001 mm',
+      actual: `filter=${toolFilterOk}, prefs=${prefsOk}, strip=${quickStripOk}, refToggle=${refMenuHasToggle}, opacity=${opacityOk}, pageUndo=${insertedAt1 && deletedBack && undoRestored}, err400=${zoom400ErrMm.toExponential(2)}mm`,
     });
   }
 

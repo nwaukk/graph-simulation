@@ -6,9 +6,17 @@ import {
   type Layout,
   type PanelImperativeHandle,
 } from 'react-resizable-panels';
+import { FileText, Settings2 } from 'lucide-react';
+import { CollapsibleSidePanel } from '../../components/CollapsibleSidePanel';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { resolveThemePalette } from '../../core/themes';
+import {
+  getViewPanelPrefs,
+  resolveActiveWorkspaceView,
+} from '../../core/workspace';
 import { useAppStore } from '../../state/useAppStore';
+import { PageNavigatorPanel } from '../notebooks/PageNavigatorPanel';
+import { RuledPageSettingsTab } from '../paper/RuledPageSettingsTab';
 import { ReferenceWorkspacePanel } from '../reference/ReferenceWorkspacePanel';
 import { WORKSPACE_PANEL_REGISTRY } from './panelRegistry';
 import {
@@ -29,8 +37,12 @@ export function WorkspaceArea() {
   const setReferenceBookletFocus = useAppStore((s) => s.setReferenceBookletFocus);
   const setReferenceSplitPct = useAppStore((s) => s.setReferenceSplitPct);
   const resetWorkspaceLayout = useAppStore((s) => s.resetWorkspaceLayout);
+  const updateViewPanelPrefs = useAppStore((s) => s.updateViewPanelPrefs);
 
   const palette = resolveThemePalette(appearance);
+  const activeView = resolveActiveWorkspaceView(layout);
+  const sidePrefs = getViewPanelPrefs(layout, activeView);
+  const focusMode = Boolean(layout.focusMode);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const graphPanelRef = useRef<PanelImperativeHandle | null>(null);
@@ -104,10 +116,38 @@ export function WorkspaceArea() {
     const secondTabKey = isGraphAndSolver ? 'solver' : 'writing';
     const isSecondTabActive = activeTab === secondTabKey;
 
+    const renderMobileWritingSideSheet = () => {
+      if (activeTab !== 'writing' || focusMode) return null;
+      const wPrefs = getViewPanelPrefs(layout, 'writing');
+      if (!wPrefs.sidePanelOpen) return null;
+      return (
+        <CollapsibleSidePanel
+          ariaLabel="Writing side panel"
+          tabs={[
+            { id: 'pages', label: 'Pages', icon: <FileText className="h-3.5 w-3.5" aria-hidden="true" /> },
+            { id: 'settings', label: 'Page settings', icon: <Settings2 className="h-3.5 w-3.5" aria-hidden="true" /> },
+          ]}
+          activeTabId={wPrefs.activeTab}
+          isOpen={wPrefs.sidePanelOpen}
+          widthPx={wPrefs.sidePanelWidthPx}
+          palette={palette}
+          onSelectTab={(tabId) => updateViewPanelPrefs('writing', { activeTab: tabId })}
+          onToggleOpen={(open) => updateViewPanelPrefs('writing', { sidePanelOpen: open })}
+          onResizeWidth={(w) => updateViewPanelPrefs('writing', { sidePanelWidthPx: w })}
+        >
+          {wPrefs.activeTab === 'settings' ? (
+            <RuledPageSettingsTab palette={palette} />
+          ) : (
+            <PageNavigatorPanel palette={palette} filterKind="ruled" defaultAddKind="ruled" />
+          )}
+        </CollapsibleSidePanel>
+      );
+    };
+
     return (
       <main
         ref={containerRef}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         style={{ backgroundColor: palette.deskBg }}
       >
         <div
@@ -220,6 +260,7 @@ export function WorkspaceArea() {
             </div>
           )}
         </div>
+        {renderMobileWritingSideSheet()}
       </main>
     );
   }
@@ -705,6 +746,51 @@ export function WorkspaceArea() {
           palette={palette}
           onRestore={() => setPanelHidden('writing', false)}
         />
+      )}
+
+      {!focusMode && (
+        <CollapsibleSidePanel
+          ariaLabel={activeView === 'writing' ? 'Writing side panel' : 'Pages side panel'}
+          tabs={
+            activeView === 'writing'
+              ? [
+                  {
+                    id: 'pages',
+                    label: 'Pages',
+                    icon: <FileText className="h-3.5 w-3.5" aria-hidden="true" />,
+                  },
+                  {
+                    id: 'settings',
+                    label: 'Page settings',
+                    icon: <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />,
+                  },
+                ]
+              : [
+                  {
+                    id: 'pages',
+                    label: 'Pages',
+                    icon: <FileText className="h-3.5 w-3.5" aria-hidden="true" />,
+                  },
+                ]
+          }
+          activeTabId={sidePrefs.activeTab}
+          isOpen={sidePrefs.sidePanelOpen}
+          widthPx={sidePrefs.sidePanelWidthPx}
+          palette={palette}
+          onSelectTab={(tabId) => updateViewPanelPrefs(activeView, { activeTab: tabId })}
+          onToggleOpen={(open) => updateViewPanelPrefs(activeView, { sidePanelOpen: open })}
+          onResizeWidth={(w) => updateViewPanelPrefs(activeView, { sidePanelWidthPx: w })}
+        >
+          {activeView === 'writing' && sidePrefs.activeTab === 'settings' ? (
+            <RuledPageSettingsTab palette={palette} />
+          ) : (
+            <PageNavigatorPanel
+              palette={palette}
+              filterKind={activeView === 'writing' ? 'ruled' : 'all'}
+              defaultAddKind={activeView === 'writing' ? 'ruled' : 'graph'}
+            />
+          )}
+        </CollapsibleSidePanel>
       )}
     </main>
   );
