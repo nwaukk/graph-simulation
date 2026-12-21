@@ -9,6 +9,7 @@ import {
   Grid3x3,
   Menu,
   NotebookPen,
+  PanelRight,
   Redo2,
   Search,
   Undo2,
@@ -25,22 +26,28 @@ import {
   getTopMenuCommands,
   type TopMenuId,
 } from '../core/toolCatalog';
-import { resolveActiveWorkspaceView, type ActiveWorkspaceView } from '../core/workspace';
+import {
+  WORKSPACE_LAYOUT_PRESETS,
+  getPanelZoomPct,
+  getViewPanelPrefs,
+  resolveActivePanel,
+  resolveActiveWorkspaceView,
+  resolveLayoutPreset,
+  type WorkspaceLayoutPresetId,
+} from '../core/workspace';
 import { useTopMenuCommandRunner } from '../features/dock/useTopMenuCommandRunner';
 import { IosInstallModal } from '../features/pwa/PwaStatusBar';
 import { useAppStore } from '../state/useAppStore';
 
-const VIEW_SWITCHER_ITEMS: ReadonlyArray<{
-  id: ActiveWorkspaceView;
-  label: string;
-  shortcut: string;
-  icon: typeof Grid3x3;
-}> = [
-  { id: 'graph', label: 'Graph', shortcut: 'Alt+1', icon: Grid3x3 },
-  { id: 'writing', label: 'Writing', shortcut: 'Alt+2', icon: NotebookPen },
-  { id: 'reference', label: 'Reference', shortcut: 'Alt+3', icon: FileText },
-  { id: 'split', label: 'Split', shortcut: 'Alt+4', icon: Columns2 },
-];
+const PRESET_ICON_MAP: Record<WorkspaceLayoutPresetId, typeof Grid3x3> = {
+  'graph-only': Grid3x3,
+  'writing-only': NotebookPen,
+  'reference-only': FileText,
+  'graph-writing': Columns2,
+  'reference-writing': Columns2,
+  'reference-graph': Columns2,
+  'graph-solver': Columns2,
+};
 
 interface TopBarProps {
   isFullscreen: boolean;
@@ -53,8 +60,9 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
   const setOpenMenuId = useAppStore((s) => s.setOpenMenuId);
   const setFindToolOpen = useAppStore((s) => s.setFindToolOpen);
   const layout = useAppStore((s) => s.layout);
-  const setActiveWorkspaceView = useAppStore((s) => s.setActiveWorkspaceView);
+  const setLayoutPreset = useAppStore((s) => s.setLayoutPreset);
   const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
+  const updateViewPanelPrefs = useAppStore((s) => s.updateViewPanelPrefs);
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
   const undoCount = useAppStore((s) => s.undoStack.length);
@@ -67,24 +75,25 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
   const referenceDoc = useAppStore((s) => s.referenceDoc);
   const setReferenceViewState = useAppStore((s) => s.setReferenceViewState);
 
+  const activePreset = resolveLayoutPreset(layout);
   const activeView = resolveActiveWorkspaceView(layout);
+  const panelPrefs = getViewPanelPrefs(layout, activeView);
+  const activePanelKind = resolveActivePanel(layout, activePageKind);
+  const isRefActive = activePanelKind === 'reference';
   const focusMode = Boolean(layout.focusMode);
-  const canUndo = activeView === 'reference' ? refUndoCount > 0 || undoCount > 0 : undoCount > 0 || refUndoCount > 0;
-  const canRedo = activeView === 'reference' ? refRedoCount > 0 || redoCount > 0 : redoCount > 0 || refRedoCount > 0;
-  const activePanel = activeView === 'writing' ? 'writing' : activeView === 'graph' ? 'graph' : activePageKind;
-  const zoomPct =
-    activeView === 'reference'
-      ? Math.round((referenceDoc?.zoom ?? 1) * 100)
-      : Math.round((views[activePanel]?.zoom ?? 1) * 100);
+  const canUndo = isRefActive ? refUndoCount > 0 || undoCount > 0 : undoCount > 0 || refUndoCount > 0;
+  const canRedo = isRefActive ? refRedoCount > 0 || redoCount > 0 : redoCount > 0 || refRedoCount > 0;
+  const zoomTargetPanel: 'graph' | 'writing' = activePanelKind === 'writing' ? 'writing' : 'graph';
+  const zoomPct = getPanelZoomPct(activePanelKind, views, referenceDoc?.zoom ?? 1);
 
   const handleZoomStep = (factor: number) => {
-    if (activeView === 'reference') {
+    if (isRefActive) {
       const current = referenceDoc?.zoom ?? 1;
       const next = Math.max(0.25, Math.min(4, Number((current * factor).toFixed(2))));
       setReferenceViewState({ zoom: next, fitMode: 'custom' });
       return;
     }
-    zoomPanelByFactor(activePanel, factor);
+    zoomPanelByFactor(zoomTargetPanel, factor);
   };
 
   const {
@@ -505,29 +514,29 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
         })}
       </nav>
 
-      {/* Zone 3: Segmented View Switcher (desktop & tablet) */}
+      {/* Zone 3: Segmented Layout Switcher (all single & split views) */}
       <div
         role="tablist"
-        aria-label="Workspace views"
-        className="hidden md:flex shrink-0 items-center rounded border p-0.5"
+        aria-label="Workspace layouts"
+        className="hidden md:flex min-w-0 shrink items-center overflow-x-auto rounded border p-0.5"
         style={{
           backgroundColor: palette.surfaceAltBg,
           borderColor: palette.borderColor,
         }}
       >
-        {VIEW_SWITCHER_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = activeView === item.id;
+        {WORKSPACE_LAYOUT_PRESETS.map((item) => {
+          const Icon = PRESET_ICON_MAP[item.id];
+          const active = activePreset === item.id;
           return (
             <button
               key={item.id}
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setActiveWorkspaceView(item.id)}
-              title={`${item.label} view (${item.shortcut})`}
-              aria-label={`${item.label} view (${item.shortcut})`}
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 text-xs font-bold transition-colors hover:opacity-90"
+              onClick={() => setLayoutPreset(item.id)}
+              title={`${item.label}${item.shortcut ? ` (${item.shortcut})` : ''}`}
+              aria-label={`${item.label}${item.shortcut ? ` (${item.shortcut})` : ''}`}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 lg:px-2 text-xs font-bold transition-colors hover:opacity-90"
               style={
                 active
                   ? {
@@ -540,7 +549,7 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
               }
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden lg:inline">{item.label}</span>
+              <span className="hidden lg:inline">{item.shortLabel}</span>
             </button>
           );
         })}
@@ -641,6 +650,33 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
           }
         >
           <Focus className="h-4 w-4" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            updateViewPanelPrefs(activeView, { sidePanelOpen: !panelPrefs.sidePanelOpen })
+          }
+          aria-pressed={panelPrefs.sidePanelOpen}
+          title={panelPrefs.sidePanelOpen ? 'Hide side panel' : 'Show side panel'}
+          aria-label={panelPrefs.sidePanelOpen ? 'Hide side panel' : 'Show side panel'}
+          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded border px-2 text-xs font-bold hover:opacity-85"
+          style={
+            panelPrefs.sidePanelOpen
+              ? {
+                  backgroundColor: palette.accent,
+                  borderColor: palette.accent,
+                  color: palette.accentContrast,
+                }
+              : {
+                  backgroundColor: palette.surfaceAltBg,
+                  borderColor: palette.borderColor,
+                  color: palette.textPrimary,
+                }
+          }
+        >
+          <PanelRight className="h-4 w-4" aria-hidden="true" />
+          <span className="hidden 2xl:inline">Panel</span>
         </button>
 
         <button

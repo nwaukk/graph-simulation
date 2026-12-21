@@ -70,11 +70,15 @@ import {
   mmToGraph,
   mmToScreen,
   pageMmToGridMm,
+  sanitizeViewTransform,
   screenToGraph,
   screenToMm,
   zoomViewAtScreenPoint,
 } from './coordinates';
+import { isChunkLoadErrorMessage } from './cacheRecovery';
+import { clearErrorLog, getErrorLog, recordAppError } from './errorLog';
 import { createDefaultDataTableState, createDefaultNotebook } from './defaults';
+import { ensureNotebookHasGraphAndRuledPages } from './storage';
 import {
   applyEraserToStrokesMm,
   clampInkOpacity,
@@ -144,9 +148,25 @@ import {
   type ShapeObject,
 } from './types';
 import {
+  LAYOUT_SCHEMA_VERSION,
+  WORKSPACE_LAYOUT_PRESETS,
+  buildLayoutSpec,
   clampFloatingDockPosition,
+  computeSplitSlotRects,
+  createDefaultReferenceToolbarPrefs,
+  createDefaultWorkspaceLayout,
+  getPanelZoomPct,
+  getReferenceToolbarPrefs,
   getViewPanelPrefs,
+  recordRecentColor,
+  resolveActivePanel,
   resolveActiveWorkspaceView,
+  resolveLayoutPreset,
+  resolveToolDockDomain,
+  sanitizePanelSize,
+  sanitizeReferenceToolbarPrefs,
+  sanitizeWorkspaceLayout,
+  toggleReferenceToolbarBarsState,
 } from './workspace';
 import {
   buildConstructionScene,
@@ -3426,6 +3446,445 @@ export function runSelfTests(): SelfTestSuiteResult {
       passed,
       expected: 'No graph tools in Writing/Reference; prefs clamped; 11 quick tools + ref toggle; opacity clamped; page undo ok; 400% err < 0.001 mm',
       actual: `filter=${toolFilterOk}, prefs=${prefsOk}, strip=${quickStripOk}, refToggle=${refMenuHasToggle}, opacity=${opacityOk}, pageUndo=${insertedAt1 && deletedBack && undoRestored}, err400=${zoom400ErrMm.toExponential(2)}mm`,
+    });
+  }
+
+  // Stability fix: damaged saved layout recovers to safe default layout, never blank
+  {
+    const damagedCases: unknown[] = [
+      null,
+      undefined,
+      'corrupt-string',
+      42,
+      ['bad-array'],
+      {
+        viewMode: 'bogus-mode',
+        activeView: 'invalid-view',
+        splitSizes: { graph: Number.NaN, writing: 0 },
+        hiddenPanels: { graph: true, writing: true },
+        mobileActiveTab: 'missing-tab',
+        referenceOpen: 'yes',
+        referenceLayout: 'invalid-ref',
+        referenceBookletFocus: 'neither',
+        referenceSplitPct: Number.POSITIVE_INFINITY,
+        panelPrefsByView: {
+          writing: { sidePanelOpen: 'maybe', activeTab: 123, sidePanelWidthPx: -999 },
+        },
+      },
+      {
+        // Legacy pre-versioned layout with valid split values should migrate cleanly to v2
+        viewMode: 'split',
+        splitSizes: { graph: 62, writing: 38 },
+        hiddenPanels: { graph: false, writing: false },
+      },
+    ];
+
+    const allValid = damagedCases.every((raw) => {
+      const { layout: safe } = sanitizeWorkspaceLayout(raw);
+      const sum = safe.splitSizes.graph + safe.splitSizes.writing;
+      const neverBothHidden = !(safe.hiddenPanels.graph && safe.hiddenPanels.writing);
+      const finiteSplits =
+        Number.isFinite(safe.splitSizes.graph) &&
+        Number.isFinite(safe.splitSizes.writing) &&
+        Math.abs(sum - 100) < 0.5;
+      const refPct = safe.referenceSplitPct ?? 45;
+      const finiteRefPct = Number.isFinite(refPct) && refPct >= 20 && refPct <= 80;
+      return (
+        safe.layoutVersion === LAYOUT_SCHEMA_VERSION &&
+        neverBothHidden &&
+        finiteSplits &&
+        finiteRefPct
+      );
+    });
+
+    const migratedLegacy = sanitizeWorkspaceLayout(damagedCases[6]);
+    const legacyMigratedOk =
+      migratedLegacy.migrated &&
+      migratedLegacy.layout.layoutVersion === LAYOUT_SCHEMA_VERSION &&
+      Math.abs(migratedLegacy.layout.splitSizes.graph - 62) < 0.5;
+
+    cases.push({
+      id: 'stability-damaged-layout-recovery',
+      name: 'Damaged or legacy saved layouts migrate to v2 and recover safely without blank screen',
+      passed: allValid && legacyMigratedOk,
+      expected: 'All damaged payloads recover to finite layout v2 with sum=100 and never both hidden; legacy 62/38 migrates',
+      actual: `allValid=${allValid}, legacyMigrated=${legacyMigratedOk} (v${migratedLegacy.layout.layoutVersion}, ${migratedLegacy.layout.splitSizes.graph}/${migratedLegacy.layout.splitSizes.writing})`,
+    });
+  }
+
+  // Stability fix: finite zoom/pan/size guards and guaranteed graph + ruled pages
+  {
+    const badView = sanitizeViewTransform(
+      { zoom: Number.NaN, panX: Number.POSITIVE_INFINITY, panY: Number.NEGATIVE_INFINITY, pxPerMm: 0 },
+      DEFAULT_PX_PER_MM,
+    );
+    const zeroZoom = sanitizeViewTransform({ zoom: -5, panX: 10, panY: 20, pxPerMm: -3 }, DEFAULT_PX_PER_MM);
+    const badSizeZero = sanitizePanelSize(0, 500);
+    const badSizeNaN = sanitizePanelSize(Number.NaN, 300);
+    const goodSize = sanitizePanelSize(640.4, 480.6);
+
+    const viewOk =
+      Number.isFinite(badView.zoom) &&
+      badView.zoom > 0 &&
+      Number.isFinite(badView.panX) &&
+      Number.isFinite(badView.panY) &&
+      Number.isFinite(badView.pxPerMm) &&
+      badView.pxPerMm > 0 &&
+      zeroZoom.zoom >= 0.25 &&
+      zeroZoom.pxPerMm >= 1 &&
+      badSizeZero === null &&
+      badSizeNaN === null &&
+      goodSize !== null &&
+      Math.abs(goodSize.width - 640.4) < 0.01 &&
+      Math.abs(goodSize.height - 480.6) < 0.01;
+
+    const baseNb = createDefaultNotebook();
+    const graphOnlyNb = { ...baseNb, pages: baseNb.pages.filter((p) => p.kind === 'graph') };
+    const ruledOnlyNb = { ...baseNb, pages: baseNb.pages.filter((p) => p.kind === 'ruled') };
+    const emptyNb = { ...baseNb, pages: [] };
+
+    const repGraph = ensureNotebookHasGraphAndRuledPages(graphOnlyNb);
+    const repRuled = ensureNotebookHasGraphAndRuledPages(ruledOnlyNb);
+    const repEmpty = ensureNotebookHasGraphAndRuledPages(emptyNb);
+
+    const hasBoth = (nb: typeof baseNb) =>
+      nb.pages.some((p) => p.kind === 'graph') && nb.pages.some((p) => p.kind === 'ruled');
+    const pagesOk =
+      repGraph.pages.length > graphOnlyNb.pages.length &&
+      hasBoth(repGraph) &&
+      repRuled.pages.length > ruledOnlyNb.pages.length &&
+      hasBoth(repRuled) &&
+      repEmpty.pages.length >= 2 &&
+      hasBoth(repEmpty);
+
+    cases.push({
+      id: 'stability-finite-math-and-guaranteed-pages',
+      name: 'Zoom/pan/size guards clamp NaN/0/Infinity and missing graph or ruled pages auto-repair',
+      passed: viewOk && pagesOk,
+      expected: 'All views finite & positive; 0/NaN sizes rejected; missing graph/ruled pages created automatically',
+      actual: `viewOk=${viewOk}, pagesOk=${pagesOk}`,
+    });
+  }
+
+  // Stability fix: ErrorBoundary log cap (20 entries) + chunk-load error detector
+  {
+    const prev = getErrorLog();
+    clearErrorLog();
+    for (let i = 0; i < 25; i += 1) {
+      recordAppError({
+        source: `TestPanel-${i}`,
+        kind: 'render',
+        message: `Synthetic error ${i}`,
+        activeView: 'split',
+      });
+    }
+    const after = getErrorLog();
+    const cappedOk =
+      after.length === 20 &&
+      after[0]?.source === 'TestPanel-24' &&
+      after[0]?.activeView === 'split' &&
+      after[19]?.source === 'TestPanel-5';
+
+    const chunkDetectOk =
+      isChunkLoadErrorMessage('Failed to fetch dynamically imported module: /assets/app-123.js') &&
+      isChunkLoadErrorMessage('Loading chunk 7 failed') &&
+      !isChunkLoadErrorMessage('Cannot read properties of undefined');
+
+    // Restore prior log state so running self-test never wipes real diagnostics
+    clearErrorLog();
+    for (const item of [...prev].reverse()) {
+      recordAppError({
+        source: item.source,
+        kind: item.kind,
+        message: item.message,
+        activeView: item.activeView,
+        stack: item.stack,
+      });
+    }
+
+    cases.push({
+      id: 'stability-error-log-and-chunk-detection',
+      name: 'Error log captures panel & view, keeps last 20 entries, and detects stale chunk-load errors',
+      passed: cappedOk && chunkDetectOk,
+      expected: 'Log capped at 20 newest-first with panel+view; chunk-load detector matches module errors only',
+      actual: `cappedOk=${cappedOk} (len=${after.length}, head=${after[0]?.source}), chunkDetectOk=${chunkDetectOk}`,
+    });
+  }
+
+  // Split layouts: data-driven layout engine covers all 7 presets, 4 Reference placements, swap & maximise
+  {
+    const base = createDefaultWorkspaceLayout();
+    const stageW = 1200;
+    const stageH = 800;
+    const sepPx = 8;
+
+    const lastGood = {
+      graph: { width: 600, height: 800 },
+      writing: { width: 600, height: 800 },
+      reference: { width: 600, height: 800 },
+      solver: { width: 600, height: 800 },
+    };
+
+    const presetsOk = WORKSPACE_LAYOUT_PRESETS.every((p) => {
+      const spec = buildLayoutSpec({ ...base, layoutPreset: p.id });
+      const { slots, separator } = computeSplitSlotRects(spec, stageW, stageH, sepPx, lastGood);
+      const visibleCount = (['graph', 'writing', 'reference', 'solver'] as const).filter(
+        (k) => slots[k].visible,
+      ).length;
+      if (p.isSplit) {
+        return spec.panels.length === 2 && visibleCount === 2 && separator !== null;
+      }
+      return spec.panels.length === 1 && visibleCount === 1 && separator === null;
+    });
+
+    const placements = ['left', 'right', 'above', 'below'] as const;
+    const placementsOk = placements.every((pl) => {
+      const spec = buildLayoutSpec({
+        ...base,
+        layoutPreset: 'reference-writing',
+        referencePlacement: pl,
+        splitOrderSwapped: false,
+      });
+      const { slots, separator } = computeSplitSlotRects(spec, stageW, stageH, sepPx, lastGood);
+      if (!slots.reference.visible || !slots.writing.visible || !separator) return false;
+      if (pl === 'left') {
+        return spec.orientation === 'horizontal' && slots.reference.left < slots.writing.left;
+      }
+      if (pl === 'right') {
+        return spec.orientation === 'horizontal' && slots.writing.left < slots.reference.left;
+      }
+      if (pl === 'above') {
+        return spec.orientation === 'vertical' && slots.reference.top < slots.writing.top;
+      }
+      return spec.orientation === 'vertical' && slots.writing.top < slots.reference.top;
+    });
+
+    const swapSpec = buildLayoutSpec({
+      ...base,
+      layoutPreset: 'reference-graph',
+      referencePlacement: 'left',
+      splitOrderSwapped: true,
+    });
+    const swapRects = computeSplitSlotRects(swapSpec, stageW, stageH, sepPx, lastGood);
+    const swapOk =
+      swapRects.slots.graph.visible &&
+      swapRects.slots.reference.visible &&
+      swapRects.slots.graph.left < swapRects.slots.reference.left;
+
+    const maxSpec = buildLayoutSpec({
+      ...base,
+      layoutPreset: 'reference-writing',
+      maximizedPanel: 'reference',
+    });
+    const maxRects = computeSplitSlotRects(maxSpec, stageW, stageH, sepPx, lastGood);
+    const maxOk =
+      maxRects.slots.reference.visible &&
+      !maxRects.slots.writing.visible &&
+      maxRects.slots.reference.width === stageW &&
+      maxRects.slots.reference.height === stageH &&
+      maxRects.separator === null;
+
+    cases.push({
+      id: 'split-layouts-data-driven-engine',
+      name: 'Data-driven layout engine computes all 7 presets, 4 Reference placements, swap sides & maximise',
+      passed: presetsOk && placementsOk && swapOk && maxOk,
+      expected: 'All 7 presets, left/right/above/below, swap & maximise compute valid non-overlapping slots',
+      actual: `presets=${presetsOk}, placements=${placementsOk}, swap=${swapOk}, max=${maxOk}`,
+    });
+  }
+
+  // Split layouts: v2 -> v3 migration & bad value recovery
+  {
+    const migratedRes = sanitizeWorkspaceLayout({
+      layoutVersion: 2,
+      referenceOpen: true,
+      referenceLayout: 'pdf-left',
+      referenceBookletFocus: 'writing',
+      viewMode: 'split',
+    });
+    const migratedRefWriting = migratedRes.layout;
+    const migratedOk =
+      migratedRes.migrated &&
+      migratedRefWriting.layoutVersion === LAYOUT_SCHEMA_VERSION &&
+      resolveLayoutPreset(migratedRefWriting) === 'reference-writing' &&
+      migratedRefWriting.referencePlacement === 'left';
+
+    const recoveredRes = sanitizeWorkspaceLayout({
+      layoutVersion: 3,
+      layoutPreset: 'totally-broken-preset',
+      referencePlacement: 'diagonal',
+      activePanel: 'unknown',
+      maximizedPanel: 'ghost-panel',
+    });
+    const recovered = recoveredRes.layout;
+    const recoveredOk =
+      recoveredRes.recovered &&
+      recovered.layoutVersion === LAYOUT_SCHEMA_VERSION &&
+      resolveLayoutPreset(recovered) === 'graph-writing' &&
+      recovered.referencePlacement === 'left' &&
+      recovered.maximizedPanel === null &&
+      (recovered.activePanel === 'graph' || recovered.activePanel === 'writing');
+
+    cases.push({
+      id: 'split-layouts-v3-migration',
+      name: 'Layout schema migrates legacy v2 Reference+Writing and sanitises invalid preset/placement fields',
+      passed: migratedOk && recoveredOk,
+      expected: 'Legacy pdf-left+writing migrates to reference-writing; bad fields fall back safely',
+      actual: `migrated=${migratedOk}, recovered=${recoveredOk}`,
+    });
+  }
+
+  // Split layouts: active panel tool domain filtering & single-source zoom percentage
+  {
+    const base = createDefaultWorkspaceLayout();
+    const refWriteLayout = {
+      ...base,
+      layoutPreset: 'reference-writing' as const,
+      activePanel: 'reference' as const,
+    };
+    const activeRef = resolveActivePanel(refWriteLayout, 'graph');
+    const activeFallbackWrite = resolveActivePanel(
+      { ...refWriteLayout, activePanel: 'graph' },
+      'writing',
+    );
+    const refDomain = resolveToolDockDomain('reference');
+    const writeDomain = resolveToolDockDomain('writing');
+    const refToolsOk =
+      getVisibleDockGroupsForView(refDomain).every((g) => g.id !== 'graph') &&
+      getVisibleDockGroupsForView(writeDomain).every((g) => g.id !== 'graph');
+
+    const views = {
+      graph: { zoom: 0.75, panX: 0, panY: 0 },
+      writing: { zoom: 1.5, panX: 0, panY: 0 },
+    };
+    const zoomOk =
+      getPanelZoomPct('graph', views, 2.25) === 75 &&
+      getPanelZoomPct('writing', views, 2.25) === 150 &&
+      getPanelZoomPct('reference', views, 2.25) === 225 &&
+      getPanelZoomPct('graph', { graph: { zoom: Number.NaN }, writing: { zoom: 1 } }, 1) === 100;
+
+    cases.push({
+      id: 'split-layouts-active-panel-and-zoom-truth',
+      name: 'Active panel filters out Graph tools for Writing/Reference and computes one exact zoom % source of truth',
+      passed:
+        activeRef === 'reference' &&
+        activeFallbackWrite === 'writing' &&
+        refToolsOk &&
+        zoomOk,
+      expected: 'active=reference/writing; no graph group in Writing/Reference; exact zoom 75%/150%/225%',
+      actual: `activeRef=${activeRef}, fallback=${activeFallbackWrite}, noGraphTools=${refToolsOk}, zoomOk=${zoomOk}`,
+    });
+  }
+
+  // Reference toolbar: collapse/restore, Alt+T toggle, auto-hide & persistence
+  {
+    const defaults = createDefaultReferenceToolbarPrefs();
+    const inAnnotate = {
+      ...defaults,
+      mode: 'annotate' as const,
+      autoHide: true,
+    };
+    const collapsed = toggleReferenceToolbarBarsState(inAnnotate);
+    const collapsedOk =
+      collapsed.readingBarCollapsed === true && collapsed.annotationBarCollapsed === true;
+    const restored = toggleReferenceToolbarBarsState(collapsed);
+    const restoredOk =
+      restored.readingBarCollapsed === false && restored.annotationBarCollapsed === false;
+
+    const readOnlyCollapsed = toggleReferenceToolbarBarsState({
+      ...defaults,
+      mode: 'read',
+      readingBarCollapsed: true,
+      annotationBarCollapsed: true,
+    });
+    const readRestoreOk =
+      readOnlyCollapsed.readingBarCollapsed === false &&
+      readOnlyCollapsed.annotationBarCollapsed === true;
+
+    const persisted = sanitizeWorkspaceLayout({
+      layoutVersion: LAYOUT_SCHEMA_VERSION,
+      layoutPreset: 'reference',
+      referenceToolbar: {
+        mode: 'annotate',
+        readingBarCollapsed: true,
+        annotationBarCollapsed: false,
+        autoHide: true,
+        lastToolByGroup: { mark: 'highlighter', add: 'sticky-note' },
+        recentColors: ['#1f5fbf', '#d9534f'],
+      },
+    });
+    const prefs = getReferenceToolbarPrefs(persisted.layout);
+    const persistOk =
+      prefs.mode === 'annotate' &&
+      prefs.readingBarCollapsed === true &&
+      prefs.annotationBarCollapsed === false &&
+      prefs.autoHide === true &&
+      prefs.lastToolByGroup.mark === 'highlighter' &&
+      prefs.lastToolByGroup.add === 'sticky-note' &&
+      prefs.recentColors.length === 2;
+
+    const bad = sanitizeWorkspaceLayout({
+      layoutVersion: LAYOUT_SCHEMA_VERSION,
+      layoutPreset: 'reference',
+      referenceToolbar: {
+        mode: 'invalid-mode',
+        readingBarCollapsed: 'yes',
+        autoHide: 1,
+      },
+    });
+    const badPrefs = getReferenceToolbarPrefs(bad.layout);
+    const recoverOk =
+      badPrefs.mode === 'read' &&
+      badPrefs.readingBarCollapsed === false &&
+      badPrefs.autoHide === false;
+
+    cases.push({
+      id: 'ref-toolbar-collapse-autohide-and-alt-t',
+      name: 'Reference toolbar Alt+T toggles bars cleanly and persists collapse/auto-hide prefs safely',
+      passed: collapsedOk && restoredOk && readRestoreOk && persistOk && recoverOk,
+      expected: 'Alt+T collapses/restores correctly; valid prefs persist; invalid prefs recover to defaults',
+      actual: `collapsed=${collapsedOk}, restored=${restoredOk}, readRestore=${readRestoreOk}, persist=${persistOk}, recover=${recoverOk}`,
+    });
+  }
+
+  // Reference toolbar: recent colour deduplication/cap & per-group tool memory validation
+  {
+    let recent: string[] = [];
+    for (const c of ['#1f5fbf', '#d9534f', '#1F5FBF', '#009e73', '#d55e00', '#7c3aed', '#111111', '#222222']) {
+      recent = recordRecentColor(recent, c, 6);
+    }
+    const afterInvalid = recordRecentColor(recent, 'not-a-color', 6);
+    const colorsOk =
+      afterInvalid.length === 6 &&
+      afterInvalid[0] === '#222222' &&
+      afterInvalid.filter((c) => c === '#1F5FBF').length === 1;
+
+    const sanitized = sanitizeReferenceToolbarPrefs({
+      lastToolByGroup: {
+        select: 'lasso',
+        mark: 'eraser', // wrong group -> must fall back to 'pen'
+        add: 'comment',
+        draw: 'arrow',
+        erase: 'highlighter', // wrong group -> must fall back to 'eraser'
+      },
+      recentColors: ['#abc', '#ABC', 'blue', '#123456'],
+    });
+    const toolMemoryOk =
+      sanitized.lastToolByGroup.select === 'lasso' &&
+      sanitized.lastToolByGroup.mark === 'pen' &&
+      sanitized.lastToolByGroup.add === 'comment' &&
+      sanitized.lastToolByGroup.draw === 'arrow' &&
+      sanitized.lastToolByGroup.erase === 'eraser' &&
+      sanitized.recentColors.length === 2 &&
+      sanitized.recentColors[0] === '#ABC' &&
+      sanitized.recentColors[1] === '#123456';
+
+    cases.push({
+      id: 'ref-toolbar-recent-colors-and-tool-memory',
+      name: 'Reference toolbar deduplicates/caps recent colours and validates per-group tool memory',
+      passed: colorsOk && toolMemoryOk,
+      expected: 'Recent colours dedupe & cap at 6; valid group tools persist; invalid tool IDs fall back',
+      actual: `colorsOk=${colorsOk} (len=${afterInvalid.length}, first=${afterInvalid[0]}), toolMemoryOk=${toolMemoryOk}`,
     });
   }
 

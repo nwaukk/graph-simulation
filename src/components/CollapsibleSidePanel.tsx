@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { ChevronRight, X } from 'lucide-react';
 import type { ThemePalette } from '../core/themes';
 
@@ -59,6 +59,18 @@ export function CollapsibleSidePanel({
   };
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && window.innerWidth < 768) {
+        e.preventDefault();
+        onToggleOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onToggleOpen]);
 
   if (!isOpen) {
     return (
@@ -156,7 +168,7 @@ export function CollapsibleSidePanel({
           onClick={() => onToggleOpen(false)}
           title="Collapse side panel"
           aria-label="Collapse side panel"
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded hover:opacity-80"
+          className="inline-flex h-11 w-11 md:h-8 md:w-8 shrink-0 items-center justify-center rounded hover:opacity-80"
           style={{ color: palette.textMuted }}
         >
           <ChevronRight className="hidden md:block h-4 w-4" aria-hidden="true" />

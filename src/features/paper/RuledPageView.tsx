@@ -108,6 +108,19 @@ export function RuledPageView({ page }: RuledPageViewProps) {
     };
   }, []);
 
+  const [redrawEpoch, setRedrawEpoch] = useState(0);
+
+  useEffect(() => {
+    const onVisible = (event: Event) => {
+      const detail = (event as CustomEvent<{ panelId?: string }>).detail;
+      if (!detail?.panelId || detail.panelId === 'writing') {
+        setRedrawEpoch((n) => n + 1);
+      }
+    };
+    window.addEventListener('graphbook:panel-visible', onVisible);
+    return () => window.removeEventListener('graphbook:panel-visible', onVisible);
+  }, []);
+
   const cssWidth = Math.max(1, size.width);
   const cssHeight = Math.max(1, size.height);
 
@@ -218,6 +231,7 @@ export function RuledPageView({ page }: RuledPageViewProps) {
     size.height,
     size.width,
     view,
+    redrawEpoch,
   ]);
 
   const mmScale = view.pxPerMm * view.zoom;

@@ -100,6 +100,18 @@ export function GraphPageView({ page }: GraphPageViewProps) {
   const [previewObjects, setPreviewObjects] = useState<PageObject[] | null>(null);
   const [draftShape, setDraftShape] = useState<ShapeObject | null>(null);
   const [highlightObjectId, setHighlightObjectId] = useState<string | null>(null);
+  const [redrawEpoch, setRedrawEpoch] = useState(0);
+
+  useEffect(() => {
+    const onVisible = (event: Event) => {
+      const detail = (event as CustomEvent<{ panelId?: string }>).detail;
+      if (!detail?.panelId || detail.panelId === 'graph') {
+        setRedrawEpoch((n) => n + 1);
+      }
+    };
+    window.addEventListener('graphbook:panel-visible', onVisible);
+    return () => window.removeEventListener('graphbook:panel-visible', onVisible);
+  }, []);
 
   const palette = resolveThemePalette(appearance);
   const presentationMode = teaching.presentationMode;
@@ -412,6 +424,7 @@ export function GraphPageView({ page }: GraphPageViewProps) {
     size.width,
     strongGridlines,
     view,
+    redrawEpoch,
   ]);
 
   const clientToClampedPageMm = (clientX: number, clientY: number) => {

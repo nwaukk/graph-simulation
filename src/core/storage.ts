@@ -18,15 +18,15 @@ import {
 } from './toolCatalog';
 import {
   createDefaultDockConfig,
-  createDefaultViewPanelPrefs,
   createDefaultWorkspaceLayout,
-  getViewPanelPrefs,
-  resolveActiveWorkspaceView,
-  type ActiveWorkspaceView,
+  sanitizeFiniteNumber,
+  sanitizeWorkspaceLayout,
   type DockConfig,
   type DockToolGroupId,
   type WorkspaceLayoutConfig,
 } from './workspace';
+import { createBlankGraphPage, createBlankRuledPage } from './notebooks';
+import { serializeProjectBackup } from './projectBackup';
 
 const DB_NAME = 'graphbook-pro-db';
 const DB_VERSION = 3;
@@ -135,8 +135,25 @@ export function isValidNotebookShape(value: unknown): value is Notebook {
   );
 }
 
-export function hydrateNotebook(saved: Notebook): Notebook {
+export function ensureNotebookHasGraphAndRuledPages(notebook: Notebook): Notebook {
+  const hasGraph = notebook.pages.some((p) => p.kind === 'graph');
+  const hasRuled = notebook.pages.some((p) => p.kind === 'ruled');
+  if (hasGraph && hasRuled) return notebook;
+  const nextPages = [...notebook.pages];
+  if (!hasGraph) {
+    nextPages.unshift(createBlankGraphPage(1));
+  }
+  if (!hasRuled) {
+    nextPages.push(createBlankRuledPage(nextPages.length + 1));
+  }
   return {
+    ...notebook,
+    pages: nextPages.map((p, idx) => ({ ...p, pageNumber: idx + 1 })),
+  };
+}
+
+export function hydrateNotebook(saved: Notebook): Notebook {
+  const mapped: Notebook = {
     ...saved,
     title: saved.title?.trim() || 'Mathematics Graph Booklet',
     pages: saved.pages.map((page, index) => {
@@ -150,8 +167,8 @@ export function hydrateNotebook(saved: Notebook): Notebook {
             ...page.config,
             paperPreset: page.config.paperPreset ?? 'A4',
             paperOrientation: page.config.paperOrientation ?? 'portrait',
-            pageWidthMm: page.config.pageWidthMm ?? A4_WIDTH_MM,
-            pageHeightMm: page.config.pageHeightMm ?? A4_HEIGHT_MM,
+            pageWidthMm: sanitizeFiniteNumber(page.config.pageWidthMm, A4_WIDTH_MM, 50, 1200),
+            pageHeightMm: sanitizeFiniteNumber(page.config.pageHeightMm, A4_HEIGHT_MM, 50, 1200),
             axisNames: page.config.axisNames ?? { x: 'x', y: 'y' },
             showAxes: page.config.showAxes ?? true,
             showTickNumbers: page.config.showTickNumbers ?? true,
@@ -171,13 +188,14 @@ export function hydrateNotebook(saved: Notebook): Notebook {
         pageNumber,
         config: {
           ...page.config,
-          pageWidthMm: page.config.pageWidthMm ?? A4_WIDTH_MM,
-          pageHeightMm: page.config.pageHeightMm ?? A4_HEIGHT_MM,
+          pageWidthMm: sanitizeFiniteNumber(page.config.pageWidthMm, A4_WIDTH_MM, 50, 1200),
+          pageHeightMm: sanitizeFiniteNumber(page.config.pageHeightMm, A4_HEIGHT_MM, 50, 1200),
         },
         objects: Array.isArray(page.objects) ? page.objects : [],
       };
     }),
   };
+  return ensureNotebookHasGraphAndRuledPages(mapped);
 }
 
 export function summarizeNotebook(nb: Notebook): NotebookSummary {
@@ -287,10 +305,13 @@ export async function loadWorkspacePreferences(): Promise<WorkspacePreferences> 
       return defaults;
     }
 
-    const pxPerMm =
-      typeof saved.pxPerMm === 'number' && Number.isFinite(saved.pxPerMm) && saved.pxPerMm > 0
-        ? saved.pxPerMm
-        : DEFAULT_PX_PER_MM;
+    const pxPerMm = sanitizeFiniteNumber(saved.pxPerMm, DEFAULT_PX_PER_MM, 1, 20);
+    const { layout: sanitizedLayout } = sanitizeWorkspaceLayout(saved.layout);
+    const validDockPositions = ['left', 'right', 'top', 'bottom', 'floating'] as const;
+    const rawDockPos = saved.dock?.position;
+    const dockPosition = validDockPositions.includes(rawDockPos as typeof validDockPositions[number])
+      ? (rawDockPos as typeof validDockPositions[number])
+      : defaults.dock.position;
 
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -300,37 +321,14 @@ export async function loadWorkspacePreferences(): Promise<WorkspacePreferences> 
           ? saved.activeNotebookId
           : PRIMARY_NOTEBOOK_ID,
       pxPerMm,
-      layout: (() => {
-        const mergedLayout: WorkspaceLayoutConfig = {
-          ...defaults.layout,
-          ...(saved.layout ?? {}),
-          splitSizes: {
-            ...defaults.layout.splitSizes,
-            ...(saved.layout?.splitSizes ?? {}),
-          },
-          hiddenPanels: {
-            ...defaults.layout.hiddenPanels,
-            ...(saved.layout?.hiddenPanels ?? {}),
-          },
-          referenceScrollMode:
-            saved.layout?.referenceScrollMode === 'continuous' ? 'continuous' : 'single',
-          focusMode: Boolean(saved.layout?.focusMode),
-        };
-        const views: ActiveWorkspaceView[] = ['graph', 'writing', 'reference', 'split'];
-        const panelPrefsByView = createDefaultViewPanelPrefs();
-        for (const v of views) {
-          panelPrefsByView[v] = getViewPanelPrefs(mergedLayout, v);
-        }
-        mergedLayout.panelPrefsByView = panelPrefsByView;
-        mergedLayout.activeView = resolveActiveWorkspaceView(mergedLayout);
-        return mergedLayout;
-      })(),
+      layout: sanitizedLayout,
       dock: {
         ...defaults.dock,
-        ...(saved.dock ?? {}),
+        ...(saved.dock && typeof saved.dock === 'object' ? saved.dock : {}),
+        position: dockPosition,
         floatingPos: {
-          ...defaults.dock.floatingPos,
-          ...(saved.dock?.floatingPos ?? {}),
+          x: sanitizeFiniteNumber(saved.dock?.floatingPos?.x, defaults.dock.floatingPos.x, 0, 8000),
+          y: sanitizeFiniteNumber(saved.dock?.floatingPos?.y, defaults.dock.floatingPos.y, 0, 8000),
         },
         hiddenGroups: Array.isArray(saved.dock?.hiddenGroups)
           ? saved.dock.hiddenGroups.filter((g): g is DockToolGroupId =>
@@ -342,21 +340,58 @@ export async function loadWorkspacePreferences(): Promise<WorkspacePreferences> 
       },
       appearance: {
         ...defaults.appearance,
-        ...(saved.appearance ?? {}),
+        ...(saved.appearance && typeof saved.appearance === 'object' ? saved.appearance : {}),
         overrides: {
           ...defaults.appearance.overrides,
-          ...(saved.appearance?.overrides ?? {}),
+          ...(saved.appearance?.overrides && typeof saved.appearance.overrides === 'object'
+            ? saved.appearance.overrides
+            : {}),
         },
       },
       ink: {
         ...(defaults.ink ?? createDefaultInkSettings()),
-        ...(saved.ink ?? {}),
+        ...(saved.ink && typeof saved.ink === 'object' ? saved.ink : {}),
         penOpacity: clampInkOpacity(saved.ink?.penOpacity),
       },
     };
   } catch {
     return defaults;
   }
+}
+
+export async function resetStoredLayoutToDefault(): Promise<void> {
+  try {
+    const db = await getDatabase();
+    const saved = await db.get(PREFS_STORE, PRIMARY_PREFS_ID);
+    const nextPrefs: WorkspacePreferences = saved && typeof saved === 'object'
+      ? {
+          ...createDefaultWorkspacePreferences(),
+          ...saved,
+          id: PRIMARY_PREFS_ID,
+          schemaVersion: SCHEMA_VERSION,
+          layout: createDefaultWorkspaceLayout(),
+        }
+      : createDefaultWorkspacePreferences();
+    await db.put(PREFS_STORE, nextPrefs);
+  } catch {
+    // Allow caller to reload regardless
+  }
+}
+
+export async function exportAllStoredBackupJson(): Promise<string> {
+  const [notebooks, preferences, reference] = await Promise.all([
+    listAllNotebooks(),
+    loadWorkspacePreferences(),
+    loadPrimaryReferenceDocument(),
+  ]);
+  const safeNotebooks = notebooks.length > 0 ? notebooks : [createDefaultNotebook()];
+  return serializeProjectBackup({
+    notebooks: safeNotebooks,
+    activeNotebookId: preferences.activeNotebookId ?? safeNotebooks[0].id,
+    preferences,
+    referenceDoc: reference.record ?? null,
+    referenceBytes: reference.bytes ?? null,
+  });
 }
 
 let saveQueue: Promise<void> = Promise.resolve();

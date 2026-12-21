@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, Share2, WifiOff, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
+import { recordAppError } from '../../core/errorLog';
 import { resolveThemePalette } from '../../core/themes';
 import { useAppStore } from '../../state/useAppStore';
 
@@ -26,7 +27,11 @@ export function PwaUpdateBanner() {
       }, 60 * 60 * 1000);
     },
     onRegisterError(error) {
-      console.error('[GraphBook Pro] Offline registration note:', error);
+      recordAppError({
+        source: 'Offline cache',
+        kind: 'runtime',
+        message: error instanceof Error ? error.message : String(error),
+      });
     },
   });
 
@@ -47,7 +52,7 @@ export function PwaUpdateBanner() {
   }
 
   return (
-    <div className="pointer-events-none fixed bottom-3 left-1/2 z-[70] flex w-[min(460px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-16 left-3 right-[72px] z-[70] flex flex-col gap-2 sm:bottom-10 sm:left-1/2 sm:right-auto sm:w-[min(460px,calc(100vw-160px))] sm:-translate-x-1/2">
       {showUpdate && (
         <div
           role="status"
@@ -76,7 +81,7 @@ export function PwaUpdateBanner() {
               }}
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              Update now
+              Update available, reload
             </button>
             <button
               type="button"

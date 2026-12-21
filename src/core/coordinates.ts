@@ -168,6 +168,46 @@ export function clampZoom(zoom: number, minZoom = MIN_VIEW_ZOOM, maxZoom = MAX_V
   return Math.max(minZoom, Math.min(maxZoom, zoom));
 }
 
+export const MAX_ABS_PAN_PX = 100000;
+
+export function sanitizeViewTransform(
+  view: Partial<ViewTransform> | null | undefined,
+  fallbackPxPerMm = DEFAULT_PX_PER_MM,
+): ViewTransform {
+  const safePxPerMm =
+    typeof fallbackPxPerMm === 'number' &&
+    Number.isFinite(fallbackPxPerMm) &&
+    fallbackPxPerMm >= 1 &&
+    fallbackPxPerMm <= 20
+      ? fallbackPxPerMm
+      : DEFAULT_PX_PER_MM;
+
+  const pxPerMm =
+    typeof view?.pxPerMm === 'number' &&
+    Number.isFinite(view.pxPerMm) &&
+    view.pxPerMm >= 1 &&
+    view.pxPerMm <= 20
+      ? view.pxPerMm
+      : safePxPerMm;
+
+  const zoom =
+    typeof view?.zoom === 'number' && Number.isFinite(view.zoom) && view.zoom > 0
+      ? clampZoom(view.zoom, 0.15, MAX_VIEW_ZOOM)
+      : 1;
+
+  const panX =
+    typeof view?.panX === 'number' && Number.isFinite(view.panX)
+      ? Math.max(-MAX_ABS_PAN_PX, Math.min(MAX_ABS_PAN_PX, view.panX))
+      : 0;
+
+  const panY =
+    typeof view?.panY === 'number' && Number.isFinite(view.panY)
+      ? Math.max(-MAX_ABS_PAN_PX, Math.min(MAX_ABS_PAN_PX, view.panY))
+      : 0;
+
+  return { panX, panY, zoom, pxPerMm };
+}
+
 export function zoomViewAtScreenPoint(
   currentView: ViewTransform,
   nextZoom: number,

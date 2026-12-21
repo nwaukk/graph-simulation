@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
-  Focus,
-  PanelRight,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { resolveThemePalette } from '../core/themes';
-import { getViewPanelPrefs, resolveActiveWorkspaceView } from '../core/workspace';
+import {
+  getPanelZoomPct,
+  resolveActivePanel,
+} from '../core/workspace';
 import { useAppStore } from '../state/useAppStore';
 
 export function StatusBar() {
@@ -24,21 +25,18 @@ export function StatusBar() {
   const fitGraphGrid = useAppStore((s) => s.fitGraphGrid);
   const setActiveGraphPage = useAppStore((s) => s.setActiveGraphPage);
   const setActiveRuledPage = useAppStore((s) => s.setActiveRuledPage);
-  const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
-  const updateViewPanelPrefs = useAppStore((s) => s.updateViewPanelPrefs);
 
   const referenceDoc = useAppStore((s) => s.referenceDoc);
   const setReferencePage = useAppStore((s) => s.setReferencePage);
   const setReferenceViewState = useAppStore((s) => s.setReferenceViewState);
 
   const palette = resolveThemePalette(appearance);
-  const activeView = resolveActiveWorkspaceView(layout);
-  const panelPrefs = getViewPanelPrefs(layout, activeView);
+  const activePanelKind = resolveActivePanel(layout, activePageKind);
 
   const ruledPages = notebook.pages.filter((p) => p.kind === 'ruled');
   const graphPages = notebook.pages.filter((p) => p.kind === 'graph');
-  const isRef = activeView === 'reference';
-  const isWriting = activeView === 'writing' || (activeView === 'split' && activePageKind === 'writing');
+  const isRef = activePanelKind === 'reference';
+  const isWriting = activePanelKind === 'writing';
 
   const activeList = isWriting ? ruledPages : graphPages;
   const activePageId = isWriting ? activeRuledPageId : activeGraphPageId;
@@ -55,14 +53,12 @@ export function StatusBar() {
     if (currentIdx >= 0) {
       setPageInput(String(currentIdx + 1));
     }
-  }, [currentIdx, activeView]);
+  }, [currentIdx, activePanelKind]);
 
   if (layout.focusMode) return null;
 
-  const activePanel = isWriting ? 'writing' : 'graph';
-  const zoomPct = isRef
-    ? Math.round((referenceDoc?.zoom ?? 1) * 100)
-    : Math.round((views[activePanel]?.zoom ?? 1) * 100);
+  const activePanel: 'graph' | 'writing' = isWriting ? 'writing' : 'graph';
+  const zoomPct = getPanelZoomPct(activePanelKind, views, referenceDoc?.zoom ?? 1);
 
   const goToIndex = (zeroIdx: number) => {
     if (totalPages <= 0) return;
@@ -119,7 +115,7 @@ export function StatusBar() {
     <footer
       onPointerDown={(e) => e.stopPropagation()}
       aria-label="Workspace status bar"
-      className="flex h-9 shrink-0 items-center justify-between gap-2 border-t px-2 sm:px-3 text-xs"
+      className="flex h-9 shrink-0 items-center justify-between gap-2 border-t pl-2 pr-[72px] sm:pl-3 text-xs"
       style={{
         backgroundColor: palette.surfaceBg,
         borderColor: palette.borderColor,
@@ -244,48 +240,8 @@ export function StatusBar() {
         </button>
       </div>
 
-      {/* Right: Focus & Side Panel toggle */}
-      <div className="flex items-center gap-1">
-        <button
-          type="button"
-          onClick={toggleFocusMode}
-          title="Focus mode (F)"
-          aria-label="Focus mode"
-          className="hidden sm:inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-bold hover:opacity-85"
-          style={{
-            backgroundColor: palette.surfaceAltBg,
-            borderColor: palette.borderColor,
-          }}
-        >
-          <Focus className="h-3 w-3" aria-hidden="true" />
-          <span className="hidden lg:inline">Focus</span>
-        </button>
-        <button
-          type="button"
-          onClick={() =>
-            updateViewPanelPrefs(activeView, { sidePanelOpen: !panelPrefs.sidePanelOpen })
-          }
-          aria-pressed={panelPrefs.sidePanelOpen}
-          title={panelPrefs.sidePanelOpen ? 'Hide side panel' : 'Show side panel'}
-          aria-label={panelPrefs.sidePanelOpen ? 'Hide side panel' : 'Show side panel'}
-          className="inline-flex h-7 items-center gap-1 rounded border px-2 text-[11px] font-bold hover:opacity-85"
-          style={
-            panelPrefs.sidePanelOpen
-              ? {
-                  backgroundColor: palette.accent,
-                  borderColor: palette.accent,
-                  color: palette.accentContrast,
-                }
-              : {
-                  backgroundColor: palette.surfaceAltBg,
-                  borderColor: palette.borderColor,
-                }
-          }
-        >
-          <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="hidden sm:inline">Panel</span>
-        </button>
-      </div>
+      {/* Right spacer keeps bottom-right 64 px clear for the host floating badge */}
+      <div className="w-2 shrink-0" aria-hidden="true" />
     </footer>
   );
 }

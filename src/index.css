@@ -132,3 +132,63 @@ body,
   outline: 1.5px solid #D55E00;
 }
 
+/* Reference Panel container-query responsive toolbar */
+.ref-panel-container {
+  container-type: inline-size;
+  container-name: refpanel;
+}
+
+.ref-label-wide {
+  display: none;
+}
+.ref-only-wide,
+.ref-only-med,
+.ref-only-zoom-step {
+  display: none;
+}
+.ref-only-narrow {
+  display: inline-flex;
+}
+.ref-mode-switch-inline {
+  display: none;
+}
+.ref-file-inline-label {
+  display: none;
+}
+
+/* Medium panel width (540px - 819px): icons with tooltips, no text labels */
+@container refpanel (min-width: 540px) {
+  .ref-only-med {
+    display: inline-flex;
+  }
+  .ref-mode-switch-inline {
+    display: inline-flex;
+  }
+}
+
+/* Keep Zoom −/+ step buttons hidden in tight 540-639px split panes (accessible via % menu) */
+@container refpanel (min-width: 640px) {
+  .ref-only-zoom-step {
+    display: inline-flex;
+  }
+}
+
+/* Wide panel width (>= 820px): all icon clusters inline cleanly */
+@container refpanel (min-width: 820px) {
+  .ref-only-wide {
+    display: inline-flex;
+  }
+  .ref-only-narrow {
+    display: none;
+  }
+}
+
+/* Extra-wide panel width (>= 1120px): icons AND text labels */
+@container refpanel (min-width: 1120px) {
+  .ref-label-wide {
+    display: inline;
+  }
+  .ref-file-inline-label {
+    display: inline;
+  }
+}

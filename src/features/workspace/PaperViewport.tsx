@@ -76,22 +76,33 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
 
     let lastW = -1;
     let lastH = -1;
-    const report = () => {
+    const report = (force = false) => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        if (Math.abs(rect.width - lastW) < 0.01 && Math.abs(rect.height - lastH) < 0.01) {
-          return;
-        }
-        lastW = rect.width;
-        lastH = rect.height;
-        registerPanelViewportSize(panelId, rect.width, rect.height);
+      if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return;
+      if (rect.width <= 0 || rect.height <= 0) return;
+      if (!force && Math.abs(rect.width - lastW) < 0.01 && Math.abs(rect.height - lastH) < 0.01) {
+        return;
+      }
+      lastW = rect.width;
+      lastH = rect.height;
+      registerPanelViewportSize(panelId, rect.width, rect.height);
+    };
+
+    const handleVisible = (event: Event) => {
+      const detail = (event as CustomEvent<{ panelId?: string }>).detail;
+      if (!detail?.panelId || detail.panelId === panelId) {
+        report(true);
       }
     };
 
     report();
-    const observer = new ResizeObserver(report);
+    const observer = new ResizeObserver(() => report(false));
     observer.observe(el);
-    return () => observer.disconnect();
+    window.addEventListener('graphbook:panel-visible', handleVisible);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('graphbook:panel-visible', handleVisible);
+    };
   }, [panelId, registerPanelViewportSize]);
 
   // Attach non-passive wheel listener for smooth zoom-to-pointer and trackpad pan

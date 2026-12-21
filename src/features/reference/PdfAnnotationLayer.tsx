@@ -12,6 +12,7 @@ import {
   translatePdfAnnotation,
   triangleVerticesForShapePdf,
 } from '../../core/pdfCoordinates';
+import { shouldAcceptInkPointer } from '../../core/ink';
 import type {
   PdfAnnotation,
   PdfCommentAnnotation,
@@ -78,6 +79,7 @@ export function PdfAnnotationLayer({
   const replacePdfAnnotations = useAppStore((s) => s.replacePdfAnnotations);
   const deletePdfAnnotations = useAppStore((s) => s.deletePdfAnnotations);
   const referenceDoc = useAppStore((s) => s.referenceDoc);
+  const inkSettings = useAppStore((s) => s.inkSettings);
 
   const layerRef = useRef<HTMLDivElement | null>(null);
 
@@ -154,6 +156,21 @@ export function PdfAnnotationLayer({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || (e.buttons & 2) !== 0) return;
     if (pdfTool === 'text-select' || pdfTool === 'hand') return;
+    // Ignore secondary finger contacts (palm resting alongside stylus/finger)
+    if (e.pointerType === 'touch' && !e.isPrimary) return;
+    // Respect stylus-only palm rejection for marking, drawing, and erasing tools
+    if (
+      (pdfTool === 'pen' ||
+        pdfTool === 'pencil' ||
+        pdfTool === 'highlighter' ||
+        pdfTool === 'line' ||
+        pdfTool === 'arrow' ||
+        pdfTool === 'shape' ||
+        pdfTool === 'eraser') &&
+      !shouldAcceptInkPointer(e.pointerType, inkSettings)
+    ) {
+      return;
+    }
     // Do not intercept clicks inside open textboxes/sticky-notes/popovers
     const target = e.target as HTMLElement;
     if (target.closest('[data-pdf-interactive="true"]')) return;

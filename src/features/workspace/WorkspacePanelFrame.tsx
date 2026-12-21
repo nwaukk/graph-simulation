@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import type { ThemePalette } from '../../core/themes';
 import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
+import { getPanelZoomPct } from '../../core/workspace';
 import { useAppStore, type PanelId } from '../../state/useAppStore';
 import { PaperViewport } from './PaperViewport';
 
@@ -12,6 +13,9 @@ interface WorkspacePanelFrameProps {
   palette: ThemePalette;
   canHide: boolean;
   isSoleVisible: boolean;
+  isActivePanel?: boolean;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
   onHide: () => void;
   onRestoreBoth: () => void;
   children: ReactNode;
@@ -23,19 +27,22 @@ export function WorkspacePanelFrame({
   palette,
   canHide,
   isSoleVisible,
+  isActivePanel,
+  isMaximized,
+  onToggleMaximize,
   onHide,
   onRestoreBoth,
   children,
 }: WorkspacePanelFrameProps) {
-  const view = useAppStore((s) => s.views[panelId]);
+  const views = useAppStore((s) => s.views);
   const fitPanelPage = useAppStore((s) => s.fitPanelPage);
   const fitGraphGrid = useAppStore((s) => s.fitGraphGrid);
-  const setActivePageKind = useAppStore((s) => s.setActivePageKind);
-  const activePageKind = useAppStore((s) => s.activePageKind);
+  const setActivePanel = useAppStore((s) => s.setActivePanel);
+  const activePanel = useAppStore((s) => s.layout.activePanel);
   const openContextMenu = useAppStore((s) => s.openContextMenu);
 
-  const isActive = activePageKind === panelId;
-  const zoomPercent = Math.round(view.zoom * 100);
+  const isActive = isActivePanel ?? activePanel === panelId;
+  const zoomPercent = getPanelZoomPct(panelId, views, 1);
 
   const headerContextTrigger = useContextMenuTrigger({
     onOpen: ({ clientX, clientY }) => {
@@ -54,21 +61,38 @@ export function WorkspacePanelFrame({
   return (
     <section
       aria-label={title}
-      onPointerDown={() => setActivePageKind(panelId)}
+      onPointerDown={() => setActivePanel(panelId)}
       className="flex h-full w-full min-w-0 flex-col overflow-hidden"
       style={{ backgroundColor: palette.deskBg }}
     >
-      {/* Quiet panel header */}
+      {/* Panel header: highlights active panel, shows zoom % & fit buttons, double-click maximises/restores */}
       <div
         {...headerContextTrigger}
-        className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-2.5"
+        onDoubleClick={() => {
+          if (onToggleMaximize) onToggleMaximize();
+        }}
+        title={
+          onToggleMaximize
+            ? 'Double-click header to maximise or restore panel'
+            : undefined
+        }
+        className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-2.5 select-none"
         style={{
-          backgroundColor: palette.surfaceAltBg,
-          borderColor: palette.borderColor,
+          backgroundColor: isActive ? palette.surfaceBg : palette.surfaceAltBg,
+          borderColor: isActive ? palette.accent : palette.borderColor,
           color: palette.textPrimary,
+          cursor: onToggleMaximize ? 'pointer' : undefined,
         }}
       >
         <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            aria-hidden="true"
+            style={{
+              backgroundColor: isActive ? palette.accent : 'transparent',
+              border: isActive ? undefined : `1px solid ${palette.borderColor}`,
+            }}
+          />
           <span
             className="truncate text-xs font-bold tracking-wide"
             style={{ color: isActive ? palette.accent : palette.textPrimary }}
@@ -77,7 +101,7 @@ export function WorkspacePanelFrame({
           </span>
           <span
             aria-label={`${title} zoom`}
-            className="text-xs tabular-nums"
+            className="text-xs font-bold tabular-nums"
             style={{ color: palette.textMuted }}
           >
             · {zoomPercent}%
@@ -89,7 +113,7 @@ export function WorkspacePanelFrame({
             type="button"
             onClick={() => fitPanelPage(panelId)}
             title={`Fit ${title.toLowerCase()} to panel (0)`}
-            className="inline-flex min-h-[36px] items-center rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-80"
+            className="inline-flex min-h-[34px] items-center rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-80"
             style={{ color: palette.textPrimary }}
           >
             Fit page
@@ -100,24 +124,24 @@ export function WorkspacePanelFrame({
               type="button"
               onClick={fitGraphGrid}
               title="Fit 180 × 260 mm graph grid"
-              className="hidden sm:inline-flex min-h-[36px] items-center rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-80"
+              className="hidden sm:inline-flex min-h-[34px] items-center rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-80"
               style={{ color: palette.textPrimary }}
             >
               Fit grid
             </button>
           )}
 
-          {isSoleVisible ? (
+          {isMaximized || isSoleVisible ? (
             <button
               type="button"
-              onClick={onRestoreBoth}
-              title="Show both Graph and Writing pages"
-              aria-label="Show split view"
-              className="inline-flex min-h-[36px] min-w-[36px] items-center gap-1 rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-80"
+              onClick={onToggleMaximize ?? onRestoreBoth}
+              title="Restore split view"
+              aria-label="Restore split view"
+              className="inline-flex min-h-[34px] min-w-[34px] items-center gap-1 rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-80"
               style={{ color: palette.accent }}
             >
               <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Split</span>
+              <span className="hidden sm:inline">Restore</span>
             </button>
           ) : (
             <button
@@ -126,7 +150,7 @@ export function WorkspacePanelFrame({
               disabled={!canHide}
               title={`Hide ${title.toLowerCase()}`}
               aria-label={`Hide ${title.toLowerCase()}`}
-              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded transition-colors hover:opacity-80 disabled:opacity-40"
+              className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded transition-colors hover:opacity-80 disabled:opacity-40"
               style={{ color: palette.textMuted }}
             >
               <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />

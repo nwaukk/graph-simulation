@@ -111,12 +111,20 @@ export function printBookletPagesTrueSize(
   const firstW = pages[0].config.pageWidthMm ?? A4_WIDTH_MM;
   const firstH = pages[0].config.pageHeightMm ?? A4_HEIGHT_MM;
 
+  const pageRules = pages
+    .map((page, index) => {
+      const wMm = page.config.pageWidthMm ?? A4_WIDTH_MM;
+      const hMm = page.config.pageHeightMm ?? A4_HEIGHT_MM;
+      return `  @page gbpage-${index} { size: ${wMm}mm ${hMm}mm; margin: 0; }`;
+    })
+    .join('\n');
+
   const svgSheets = pages.map((page, index) => {
     const wMm = page.config.pageWidthMm ?? A4_WIDTH_MM;
     const hMm = page.config.pageHeightMm ?? A4_HEIGHT_MM;
     const svg = exportPageToSvgString(page, options);
     const pageBreak = index < pages.length - 1 ? 'page-break-after: always; break-after: page;' : '';
-    return `<section class="sheet" style="width:${wMm}mm;height:${hMm}mm;${pageBreak}">${svg}</section>`;
+    return `<section class="sheet" style="page:gbpage-${index};width:${wMm}mm;height:${hMm}mm;${pageBreak}">${svg}</section>`;
   });
 
   const html = `<!doctype html>
@@ -129,6 +137,7 @@ export function printBookletPagesTrueSize(
     size: ${firstW}mm ${firstH}mm;
     margin: 0;
   }
+${pageRules}
   * { box-sizing: border-box; }
   html, body {
     margin: 0;

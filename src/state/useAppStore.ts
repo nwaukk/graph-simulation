@@ -45,10 +45,12 @@ import {
   computeFitBoxView,
   computeFitPageView,
   DEFAULT_PX_PER_MM,
+  sanitizeViewTransform,
   zoomViewAtScreenPoint,
   type ScreenPoint,
   type ViewTransform,
 } from '../core/coordinates';
+import { registerActiveViewProvider } from '../core/errorLog';
 import {
   buildSyncedTablePlottedPoints,
   formatTableCellNumber,
@@ -85,6 +87,7 @@ import {
   clearPrimaryReferenceDocument,
   createDefaultWorkspacePreferences,
   deleteNotebookFromDb,
+  ensureNotebookHasGraphAndRuledPages,
   flushNotebookSaveQueue,
   listAllNotebooks,
   listNotebookSummaries,
@@ -157,11 +160,22 @@ import {
   resolveActiveDockToolId,
 } from '../core/toolCatalog';
 import {
+  buildLayoutSpec,
   createDefaultDockConfig,
   createDefaultViewPanelPrefs,
   createDefaultWorkspaceLayout,
+  getReferenceToolbarPrefs,
   getViewPanelPrefs,
+  recordRecentColor,
+  resolveActivePanel,
   resolveActiveWorkspaceView,
+  resolveLayoutPreset,
+  sanitizeFiniteNumber,
+  sanitizePanelSize,
+  sanitizeReferenceToolbarPrefs,
+  sanitizeSplitSizes,
+  sanitizeWorkspaceLayout,
+  toggleReferenceToolbarBarsState,
   type ActiveTool,
   type ActiveWorkspaceView,
   type DockConfig,
@@ -170,10 +184,14 @@ import {
   type DockPosition,
   type DockToolGroupId,
   type ReferenceLayoutMode,
+  type ReferencePlacement,
   type ReferenceScrollMode,
+  type ReferenceToolbarPrefs,
   type ViewMode,
   type ViewPanelPrefs,
   type WorkspaceLayoutConfig,
+  type WorkspaceLayoutPresetId,
+  type WorkspacePanelKind,
 } from '../core/workspace';
 import { normaliseEquationInput, parseEquation } from '../core/equations';
 import {
@@ -275,7 +293,8 @@ export type ActivePanel =
   | 'export-print'
   | 'blank-paper'
   | 'self-test'
-  | 'user-guide';
+  | 'user-guide'
+  | 'error-log';
 
 export type PanelId = 'graph' | 'writing';
 
@@ -463,10 +482,19 @@ interface AppState {
   // Panel & Layout actions
   setViewMode: (mode: ViewMode) => void;
   setActiveWorkspaceView: (view: ActiveWorkspaceView) => void;
+  setLayoutPreset: (preset: WorkspaceLayoutPresetId) => void;
+  setActivePanel: (panel: WorkspacePanelKind) => void;
+  setReferencePlacement: (placement: ReferencePlacement) => void;
+  swapSplitSides: () => void;
+  toggleMaximizedPanel: (panel: WorkspacePanelKind) => void;
+  resetActiveSplitRatio: () => void;
   setFocusMode: (enabled: boolean) => void;
   toggleFocusMode: () => void;
   updateViewPanelPrefs: (view: ActiveWorkspaceView, patch: Partial<ViewPanelPrefs>) => void;
   setReferenceScrollMode: (mode: ReferenceScrollMode) => void;
+  updateReferenceToolbarPrefs: (patch: Partial<ReferenceToolbarPrefs>) => void;
+  toggleReferenceToolbarBars: () => void;
+  addReferenceRecentColor: (hex: string) => void;
   setSplitSizes: (graphPct: number, writingPct: number) => void;
   setPanelHidden: (panel: PanelId, hidden: boolean) => void;
   setMobileActiveTab: (tab: 'graph' | 'writing' | 'solver' | 'reference') => void;
@@ -1095,14 +1123,19 @@ export const useAppStore = create<AppState>((set, get) => {
           loadWorkspacePreferences(),
           loadPrimaryReferenceDocument(),
         ]);
-        const loadedNotebook = await loadPrimaryNotebook(loadedPrefs.activeNotebookId);
+        const rawNotebook = await loadPrimaryNotebook(loadedPrefs.activeNotebookId);
+        const loadedNotebook = ensureNotebookHasGraphAndRuledPages(rawNotebook);
+        const pagesRepaired = loadedNotebook.pages.length !== rawNotebook.pages.length;
+        if (pagesRepaired) {
+          void saveNotebook(loadedNotebook);
+        }
         const summaries = await listNotebookSummaries();
 
-        const pxPerMm = loadedPrefs.pxPerMm || DEFAULT_PX_PER_MM;
+        const pxPerMm = sanitizeFiniteNumber(loadedPrefs.pxPerMm, DEFAULT_PX_PER_MM, 1, 20);
         const current = get();
         const nextViews = {
-          graph: { ...current.views.graph, pxPerMm },
-          writing: { ...current.views.writing, pxPerMm },
+          graph: sanitizeViewTransform({ ...current.views.graph, pxPerMm }, pxPerMm),
+          writing: sanitizeViewTransform({ ...current.views.writing, pxPerMm }, pxPerMm),
         };
 
         const activeGraphPageId = resolveActiveGraphPage(loadedNotebook, null)?.id ?? null;
@@ -1110,17 +1143,18 @@ export const useAppStore = create<AppState>((set, get) => {
 
         const resolvedInk = loadedPrefs.ink ?? createDefaultInkSettings();
         const resolvedOpacity = clampInkOpacity(resolvedInk.penOpacity);
-        const resolvedView = resolveActiveWorkspaceView(loadedPrefs.layout);
-        const nextLayoutWithView: WorkspaceLayoutConfig = {
-          ...loadedPrefs.layout,
+        const { layout: sanitizedLayout } = sanitizeWorkspaceLayout(loadedPrefs.layout);
+        const resolvedView = resolveActiveWorkspaceView(sanitizedLayout);
+        const { layout: nextLayoutWithView } = sanitizeWorkspaceLayout({
+          ...sanitizedLayout,
           activeView: resolvedView,
           referenceOpen:
-            resolvedView === 'reference' ? true : loadedPrefs.layout.referenceOpen,
+            resolvedView === 'reference' ? true : sanitizedLayout.referenceOpen,
           referenceLayout:
             resolvedView === 'reference'
               ? 'pdf-only'
-              : loadedPrefs.layout.referenceLayout,
-        };
+              : sanitizedLayout.referenceLayout,
+        });
 
         set({
           notebook: loadedNotebook,
@@ -1154,7 +1188,7 @@ export const useAppStore = create<AppState>((set, get) => {
           loadError: null,
         });
 
-        if (loadedPrefs.activeNotebookId !== loadedNotebook.id) {
+        if (loadedPrefs.activeNotebookId !== loadedNotebook.id || pagesRepaired) {
           persistPrefs(get());
         }
       } catch (error) {
@@ -1224,7 +1258,24 @@ export const useAppStore = create<AppState>((set, get) => {
 
     dismissSaveError: () => set({ saveError: null }),
 
-    setActivePageKind: (kind) => set({ activePageKind: kind }),
+    setActivePageKind: (kind) =>
+      set((state) => {
+        if (
+          state.activePageKind === kind &&
+          state.layout.activePanel === kind &&
+          state.lastEditDomain === 'booklet'
+        ) {
+          return state;
+        }
+        return {
+          activePageKind: kind,
+          lastEditDomain: 'booklet',
+          layout: {
+            ...state.layout,
+            activePanel: kind,
+          },
+        };
+      }),
     setActiveTool: (tool) =>
       set((state) => {
         const nextResolvedId = resolveActiveDockToolId({
@@ -1518,90 +1569,204 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setViewMode: (mode) => {
+      const preset: WorkspaceLayoutPresetId =
+        mode === 'writing-only'
+          ? 'writing-only'
+          : mode === 'graph-only'
+            ? 'graph-only'
+            : mode === 'graph-and-solver'
+              ? 'graph-solver'
+              : 'graph-writing';
+      get().setLayoutPreset(preset);
+    },
+
+    setActiveWorkspaceView: (view) => {
+      const preset: WorkspaceLayoutPresetId =
+        view === 'graph'
+          ? 'graph-only'
+          : view === 'writing'
+            ? 'writing-only'
+            : view === 'reference'
+              ? 'reference-only'
+              : 'graph-writing';
+      get().setLayoutPreset(preset);
+    },
+
+    setLayoutPreset: (preset) => {
       set((state) => {
-        const mappedActiveView: ActiveWorkspaceView =
-          mode === 'writing-only'
-            ? 'writing'
-            : mode === 'graph-only'
-              ? 'graph'
-              : 'split';
+        const placement: ReferencePlacement = state.layout.referencePlacement ?? 'left';
+        const isRefVertical = placement === 'above' || placement === 'below';
         const nextLayout: WorkspaceLayoutConfig = {
           ...state.layout,
-          viewMode: mode,
-          activeView: mappedActiveView,
-          referenceOpen: false,
+          layoutVersion: 3,
+          layoutPreset: preset,
+          maximizedPanel: null,
+          activeView:
+            preset === 'graph-only'
+              ? 'graph'
+              : preset === 'writing-only'
+                ? 'writing'
+                : preset === 'reference-only'
+                  ? 'reference'
+                  : 'split',
+          viewMode:
+            preset === 'graph-only'
+              ? 'graph-only'
+              : preset === 'writing-only'
+                ? 'writing-only'
+                : preset === 'graph-solver'
+                  ? 'graph-and-solver'
+                  : 'split',
           hiddenPanels:
-            mode === 'split' || mode === 'graph-and-solver'
-              ? { graph: false, writing: false }
-              : mode === 'graph-only'
-                ? { graph: false, writing: true }
-                : { graph: true, writing: false },
-          mobileActiveTab:
-            mode === 'writing-only'
+            preset === 'graph-only'
+              ? { graph: false, writing: true }
+              : preset === 'writing-only'
+                ? { graph: true, writing: false }
+                : { graph: false, writing: false },
+          referenceOpen:
+            preset === 'reference-only' ||
+            preset === 'reference-writing' ||
+            preset === 'reference-graph',
+          referenceLayout:
+            preset === 'reference-only'
+              ? 'pdf-only'
+              : preset === 'reference-writing' || preset === 'reference-graph'
+                ? isRefVertical
+                  ? 'pdf-above'
+                  : 'pdf-left'
+                : state.layout.referenceLayout === 'pdf-only'
+                  ? 'pdf-left'
+                  : state.layout.referenceLayout ?? 'pdf-left',
+          referenceBookletFocus:
+            preset === 'reference-writing'
               ? 'writing'
-              : mode === 'graph-only'
+              : preset === 'reference-graph'
                 ? 'graph'
-                : mode === 'graph-and-solver'
-                  ? state.layout.mobileActiveTab === 'writing'
-                    ? 'solver'
-                    : state.layout.mobileActiveTab
-                  : state.layout.mobileActiveTab === 'solver'
-                    ? 'graph'
-                    : state.layout.mobileActiveTab,
+                : state.layout.referenceBookletFocus ?? 'graph',
+          mobileActiveTab:
+            preset === 'reference-only'
+              ? 'reference'
+              : preset === 'writing-only'
+                ? 'writing'
+                : preset === 'reference-writing'
+                  ? state.layout.mobileActiveTab === 'reference'
+                    ? 'reference'
+                    : 'writing'
+                  : preset === 'reference-graph'
+                    ? state.layout.mobileActiveTab === 'reference'
+                      ? 'reference'
+                      : 'graph'
+                    : preset === 'graph-solver'
+                      ? state.layout.mobileActiveTab === 'solver'
+                        ? 'solver'
+                        : 'graph'
+                      : state.layout.mobileActiveTab === 'writing'
+                        ? 'writing'
+                        : 'graph',
         };
-        const nextState = { ...state, layout: nextLayout };
-        persistPrefs(nextState);
+        const nextActivePanel = resolveActivePanel(
+          nextLayout,
+          preset === 'writing-only' || preset === 'reference-writing'
+            ? 'writing'
+            : 'graph',
+        );
+        nextLayout.activePanel = nextActivePanel;
+        persistPrefs({ ...state, layout: nextLayout });
         return {
           layout: nextLayout,
-          activePageKind: mode === 'writing-only' ? 'writing' : 'graph',
+          activePageKind:
+            nextActivePanel === 'writing'
+              ? 'writing'
+              : nextActivePanel === 'graph' || nextActivePanel === 'solver'
+                ? 'graph'
+                : state.activePageKind,
+          lastEditDomain: nextActivePanel === 'reference' ? 'reference' : 'booklet',
         };
       });
     },
 
-    setActiveWorkspaceView: (view) => {
+    setActivePanel: (panel) => {
+      set((state) => {
+        const nextPageKind: PanelId =
+          panel === 'writing' ? 'writing' : panel === 'graph' ? 'graph' : state.activePageKind;
+        const nextDomain: 'booklet' | 'reference' =
+          panel === 'reference' ? 'reference' : 'booklet';
+        if (
+          state.layout.activePanel === panel &&
+          state.activePageKind === nextPageKind &&
+          state.lastEditDomain === nextDomain
+        ) {
+          return state;
+        }
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          activePanel: panel,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return {
+          layout: nextLayout,
+          activePageKind: nextPageKind,
+          lastEditDomain: nextDomain,
+        };
+      });
+    },
+
+    setReferencePlacement: (placement) => {
       set((state) => {
         const nextLayout: WorkspaceLayoutConfig = {
           ...state.layout,
-          activeView: view,
-          viewMode:
-            view === 'graph'
-              ? 'graph-only'
-              : view === 'writing'
-                ? 'writing-only'
-                : view === 'split'
-                  ? 'split'
-                  : state.layout.viewMode,
-          hiddenPanels:
-            view === 'graph'
-              ? { graph: false, writing: true }
-              : view === 'writing'
-                ? { graph: true, writing: false }
-                : { graph: false, writing: false },
-          referenceOpen: view === 'reference',
+          referencePlacement: placement,
+          splitOrderSwapped: false,
+          maximizedPanel: null,
           referenceLayout:
-            view === 'reference'
-              ? 'pdf-only'
-              : state.layout.referenceLayout === 'pdf-only'
-                ? 'pdf-left'
-                : state.layout.referenceLayout ?? 'pdf-left',
-          mobileActiveTab:
-            view === 'reference'
-              ? 'reference'
-              : view === 'writing'
-                ? 'writing'
-                : 'graph',
+            placement === 'above' || placement === 'below' ? 'pdf-above' : 'pdf-left',
         };
-        const nextState = { ...state, layout: nextLayout };
-        persistPrefs(nextState);
-        return {
-          layout: nextLayout,
-          activePageKind:
-            view === 'writing'
-              ? 'writing'
-              : view === 'graph'
-                ? 'graph'
-                : state.activePageKind,
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    swapSplitSides: () => {
+      set((state) => {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          splitOrderSwapped: !state.layout.splitOrderSwapped,
         };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    toggleMaximizedPanel: (panel) => {
+      set((state) => {
+        const currentPreset = resolveLayoutPreset(state.layout);
+        if (
+          currentPreset === 'graph-only' ||
+          currentPreset === 'writing-only' ||
+          currentPreset === 'reference-only'
+        ) {
+          return state;
+        }
+        const nextMax = state.layout.maximizedPanel === panel ? null : panel;
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          maximizedPanel: nextMax,
+          activePanel: panel,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    resetActiveSplitRatio: () => {
+      set((state) => {
+        const preset = resolveLayoutPreset(state.layout);
+        const isRefSplit = preset === 'reference-writing' || preset === 'reference-graph';
+        const nextLayout: WorkspaceLayoutConfig = isRefSplit
+          ? { ...state.layout, referenceSplitPct: 50 }
+          : { ...state.layout, splitSizes: { graph: 50, writing: 50 } };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
       });
     },
 
@@ -1657,14 +1822,57 @@ export const useAppStore = create<AppState>((set, get) => {
       });
     },
 
+    updateReferenceToolbarPrefs: (patch) => {
+      set((state) => {
+        const current = getReferenceToolbarPrefs(state.layout);
+        const merged = sanitizeReferenceToolbarPrefs({
+          ...current,
+          ...patch,
+          lastToolByGroup: patch.lastToolByGroup
+            ? { ...current.lastToolByGroup, ...patch.lastToolByGroup }
+            : current.lastToolByGroup,
+          recentColors: patch.recentColors ?? current.recentColors,
+        });
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceToolbar: merged,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    toggleReferenceToolbarBars: () => {
+      set((state) => {
+        const current = getReferenceToolbarPrefs(state.layout);
+        const nextToolbar = toggleReferenceToolbarBarsState(current);
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceToolbar: nextToolbar,
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
+    addReferenceRecentColor: (hex) => {
+      set((state) => {
+        const current = getReferenceToolbarPrefs(state.layout);
+        const nextColors = recordRecentColor(current.recentColors, hex, 6);
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          referenceToolbar: { ...current, recentColors: nextColors },
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        return { layout: nextLayout };
+      });
+    },
+
     setSplitSizes: (graphPct, writingPct) => {
       set((state) => {
         const nextLayout: WorkspaceLayoutConfig = {
           ...state.layout,
-          splitSizes: {
-            graph: Math.round(graphPct * 10) / 10,
-            writing: Math.round(writingPct * 10) / 10,
-          },
+          splitSizes: sanitizeSplitSizes({ graph: graphPct, writing: writingPct }),
         };
         persistPrefs({ ...state, layout: nextLayout });
         return { layout: nextLayout };
@@ -1677,6 +1885,11 @@ export const useAppStore = create<AppState>((set, get) => {
           ...state.layout.hiddenPanels,
           [panel]: hidden,
         };
+        // Never allow both main panels to end up hidden simultaneously
+        if (hiddenPanels.graph && hiddenPanels.writing) {
+          const other: PanelId = panel === 'graph' ? 'writing' : 'graph';
+          hiddenPanels[other] = false;
+        }
         let viewMode: ViewMode =
           state.layout.viewMode === 'graph-and-solver' ? 'graph-and-solver' : 'split';
         if (!hiddenPanels.graph && hiddenPanels.writing) {
@@ -1699,11 +1912,13 @@ export const useAppStore = create<AppState>((set, get) => {
         const nextLayout: WorkspaceLayoutConfig = {
           ...state.layout,
           mobileActiveTab: tab,
+          activePanel: tab,
         };
         persistPrefs({ ...state, layout: nextLayout });
         return {
           layout: nextLayout,
-          activePageKind: tab === 'writing' ? 'writing' : 'graph',
+          activePageKind: tab === 'writing' ? 'writing' : tab === 'graph' ? 'graph' : state.activePageKind,
+          lastEditDomain: tab === 'reference' ? 'reference' : 'booklet',
         };
       });
     },
@@ -1712,62 +1927,71 @@ export const useAppStore = create<AppState>((set, get) => {
       set((state) => {
         const nextLayout = createDefaultWorkspaceLayout();
         persistPrefs({ ...state, layout: nextLayout });
-        return { layout: nextLayout };
+        return { layout: nextLayout, activePageKind: 'graph', lastEditDomain: 'booklet' };
       });
     },
 
     setReferenceOpen: (open) => {
-      set((state) => {
-        const nextLayoutMode = state.layout.referenceLayout ?? 'pdf-left';
-        const nextLayout: WorkspaceLayoutConfig = {
-          ...state.layout,
-          referenceOpen: open,
-          referenceLayout: nextLayoutMode,
-          activeView: open
-            ? nextLayoutMode === 'pdf-only'
-              ? 'reference'
-              : state.layout.activeView ?? resolveActiveWorkspaceView(state.layout)
-            : state.layout.activeView === 'reference'
-              ? state.layout.viewMode === 'writing-only'
-                ? 'writing'
-                : state.layout.viewMode === 'graph-only'
-                  ? 'graph'
-                  : 'split'
-              : state.layout.activeView,
-          mobileActiveTab: open ? 'reference' : state.layout.mobileActiveTab === 'reference' ? 'graph' : state.layout.mobileActiveTab,
-        };
-        persistPrefs({ ...state, layout: nextLayout });
-        return { layout: nextLayout };
-      });
+      if (!open) {
+        get().setLayoutPreset('graph-writing');
+        return;
+      }
+      const focus = get().layout.referenceBookletFocus === 'writing' ? 'writing' : 'graph';
+      const layoutMode = get().layout.referenceLayout;
+      if (layoutMode === 'pdf-only' || layoutMode === 'pdf-annotate') {
+        get().setLayoutPreset('reference-only');
+      } else {
+        get().setLayoutPreset(focus === 'writing' ? 'reference-writing' : 'reference-graph');
+      }
     },
 
     setReferenceLayout: (layoutMode) => {
-      set((state) => {
+      const state = get();
+      if (layoutMode === 'pdf-only' || layoutMode === 'pdf-annotate') {
+        set((prev) => {
+          const nextLayout: WorkspaceLayoutConfig = {
+            ...prev.layout,
+            layoutPreset: 'reference-only',
+            activeView: 'reference',
+            activePanel: 'reference',
+            referenceOpen: true,
+            referenceLayout: layoutMode,
+            maximizedPanel: null,
+          };
+          persistPrefs({ ...prev, layout: nextLayout });
+          return { layout: nextLayout, lastEditDomain: 'reference' };
+        });
+        return;
+      }
+      const placement: ReferencePlacement = layoutMode === 'pdf-above' ? 'above' : 'left';
+      const focus = state.layout.referenceBookletFocus === 'writing' ? 'writing' : 'graph';
+      set((prev) => {
+        const nextPreset: WorkspaceLayoutPresetId =
+          focus === 'writing' ? 'reference-writing' : 'reference-graph';
         const nextLayout: WorkspaceLayoutConfig = {
-          ...state.layout,
+          ...prev.layout,
+          layoutPreset: nextPreset,
+          activeView: 'split',
           referenceOpen: true,
           referenceLayout: layoutMode,
-          activeView: layoutMode === 'pdf-only' ? 'reference' : 'split',
+          referencePlacement: placement,
+          splitOrderSwapped: false,
+          maximizedPanel: null,
         };
-        persistPrefs({ ...state, layout: nextLayout });
+        const activePanel = resolveActivePanel(nextLayout, focus);
+        nextLayout.activePanel = activePanel;
+        persistPrefs({ ...prev, layout: nextLayout });
         return { layout: nextLayout };
       });
     },
 
     setReferenceBookletFocus: (focus) => {
-      set((state) => {
-        const nextLayout: WorkspaceLayoutConfig = {
-          ...state.layout,
-          referenceBookletFocus: focus,
-        };
-        persistPrefs({ ...state, layout: nextLayout });
-        return { layout: nextLayout, activePageKind: focus };
-      });
+      get().setLayoutPreset(focus === 'writing' ? 'reference-writing' : 'reference-graph');
     },
 
     setReferenceSplitPct: (pct) => {
       set((state) => {
-        const clamped = Math.max(20, Math.min(80, Math.round(pct * 10) / 10));
+        const clamped = Math.round(sanitizeFiniteNumber(pct, 48, 20, 80) * 10) / 10;
         const nextLayout: WorkspaceLayoutConfig = {
           ...state.layout,
           referenceSplitPct: clamped,
@@ -1778,7 +2002,10 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     registerPanelViewportSize: (panel, width, height) => {
-      if (width <= 0 || height <= 0) return;
+      const safeSize = sanitizePanelSize(width, height);
+      if (!safeSize) return;
+      const safeW = safeSize.width;
+      const safeH = safeSize.height;
       const state = get();
       const prevSize = state.panelSizesPx[panel];
       const dims = getPageDimensionsMm(
@@ -1787,18 +2014,15 @@ export const useAppStore = create<AppState>((set, get) => {
         state.activeGraphPageId,
         state.activeRuledPageId,
       );
-      const fitView = computeFitPageView(
-        width,
-        height,
-        dims.widthMm,
-        dims.heightMm,
-        state.pxPerMm,
-        20,
+      const safePxPerMm = sanitizeFiniteNumber(state.pxPerMm, DEFAULT_PX_PER_MM, 1, 20);
+      const fitView = sanitizeViewTransform(
+        computeFitPageView(safeW, safeH, dims.widthMm, dims.heightMm, safePxPerMm, 20),
+        safePxPerMm,
       );
 
-      const wasUninitialized = prevSize.width === 0 || prevSize.height === 0;
-      const prevFitZoom = state.fitZooms[panel];
-      const currentView = state.views[panel];
+      const wasUninitialized = prevSize.width <= 0 || prevSize.height <= 0;
+      const prevFitZoom = sanitizeFiniteNumber(state.fitZooms[panel], fitView.zoom, 0.25, 8);
+      const currentView = sanitizeViewTransform(state.views[panel], safePxPerMm);
       const wasAtFit = Math.abs(currentView.zoom - prevFitZoom) < 0.025;
 
       let initialOrUpdatedView = currentView;
@@ -1812,13 +2036,15 @@ export const useAppStore = create<AppState>((set, get) => {
           const oy = graphPage
             ? graphPage.config.gridOffsetYmm + graphPage.config.originMm.y
             : dims.heightMm / 2;
-          const scale = state.pxPerMm;
-          initialOrUpdatedView = {
-            panX: Math.round(width / 2 - ox * scale),
-            panY: Math.round(height / 2 - oy * scale),
-            zoom: 1,
-            pxPerMm: state.pxPerMm,
-          };
+          initialOrUpdatedView = sanitizeViewTransform(
+            {
+              panX: Math.round(safeW / 2 - ox * safePxPerMm),
+              panY: Math.round(safeH / 2 - oy * safePxPerMm),
+              zoom: 1,
+              pxPerMm: safePxPerMm,
+            },
+            safePxPerMm,
+          );
         } else {
           initialOrUpdatedView = fitView;
         }
@@ -1827,8 +2053,8 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       const sizeUnchanged =
-        Math.abs(prevSize.width - width) < 0.01 &&
-        Math.abs(prevSize.height - height) < 0.01;
+        Math.abs(prevSize.width - safeW) < 0.01 &&
+        Math.abs(prevSize.height - safeH) < 0.01;
       if (
         sizeUnchanged &&
         Math.abs(fitView.zoom - prevFitZoom) < 1e-6 &&
@@ -1840,7 +2066,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set({
         panelSizesPx: {
           ...state.panelSizesPx,
-          [panel]: { width, height },
+          [panel]: { width: safeW, height: safeH },
         },
         fitZooms: {
           ...state.fitZooms,
@@ -1857,22 +2083,26 @@ export const useAppStore = create<AppState>((set, get) => {
       set((state) => ({
         views: {
           ...state.views,
-          [panel]: view,
+          [panel]: sanitizeViewTransform(view, state.pxPerMm),
         },
       }));
     },
 
     panPanelBy: (panel, deltaX, deltaY) => {
+      if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return;
       set((state) => {
-        const current = state.views[panel];
+        const current = sanitizeViewTransform(state.views[panel], state.pxPerMm);
         return {
           views: {
             ...state.views,
-            [panel]: {
-              ...current,
-              panX: current.panX + deltaX,
-              panY: current.panY + deltaY,
-            },
+            [panel]: sanitizeViewTransform(
+              {
+                ...current,
+                panX: current.panX + deltaX,
+                panY: current.panY + deltaY,
+              },
+              state.pxPerMm,
+            ),
           },
         };
       });
@@ -2244,7 +2474,13 @@ export const useAppStore = create<AppState>((set, get) => {
 
     undo: () => {
       const state = get();
-      if (state.lastEditDomain === 'reference' && state.referenceUndoStack.length > 0) {
+      const activeIsReference = state.layout.activePanel === 'reference';
+      const preferReference = activeIsReference
+        ? state.referenceUndoStack.length > 0
+        : state.lastEditDomain === 'reference' &&
+          state.undoStack.length === 0 &&
+          state.referenceUndoStack.length > 0;
+      if (preferReference) {
         get().undoPdfAnnotation();
         return;
       }
@@ -2325,7 +2561,13 @@ export const useAppStore = create<AppState>((set, get) => {
 
     redo: () => {
       const state = get();
-      if (state.lastEditDomain === 'reference' && state.referenceRedoStack.length > 0) {
+      const activeIsReference = state.layout.activePanel === 'reference';
+      const preferReference = activeIsReference
+        ? state.referenceRedoStack.length > 0
+        : state.lastEditDomain === 'reference' &&
+          state.redoStack.length === 0 &&
+          state.referenceRedoStack.length > 0;
+      if (preferReference) {
         get().redoPdfAnnotation();
         return;
       }
@@ -5092,4 +5334,12 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
     },
   };
+});
+
+registerActiveViewProvider(() => {
+  try {
+    return resolveActiveWorkspaceView(useAppStore.getState().layout);
+  } catch {
+    return 'unknown';
+  }
 });

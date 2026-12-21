@@ -159,6 +159,19 @@ export function PageInkLayers({
       (activeTool === 'eraser' && isInkEraserMode)) &&
     !spacePanActive;
 
+  const [redrawEpoch, setRedrawEpoch] = useState(0);
+
+  useEffect(() => {
+    const onVisible = (event: Event) => {
+      const detail = (event as CustomEvent<{ panelId?: string }>).detail;
+      if (!detail?.panelId || detail.panelId === panelId) {
+        setRedrawEpoch((n) => n + 1);
+      }
+    };
+    window.addEventListener('graphbook:panel-visible', onVisible);
+    return () => window.removeEventListener('graphbook:panel-visible', onVisible);
+  }, [panelId]);
+
   // Layer 3: Committed Ink Canvas (sharpened by devicePixelRatio without entering mm math)
   useEffect(() => {
     const canvas = committedCanvasRef.current;
@@ -217,6 +230,7 @@ export function PageInkLayers({
     pageHeightMm,
     pageWidthMm,
     view,
+    redrawEpoch,
   ]);
 
   // Layer 4: Live Stroke Preview & Tool Cursor Canvas

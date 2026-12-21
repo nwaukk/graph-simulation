@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { downloadTextFile } from '../../core/browserExport';
+import { resolveActivePanel, resolveLayoutPreset } from '../../core/workspace';
 import { useAppStore } from '../../state/useAppStore';
 import { usePWAInstall } from '../pwa/usePWAInstall';
 
@@ -27,7 +28,12 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
   const setNotebooksDialogTab = useAppStore((s) => s.setNotebooksDialogTab);
   const openUserGuide = useAppStore((s) => s.openUserGuide);
   const setReferenceOpen = useAppStore((s) => s.setReferenceOpen);
-  const setViewMode = useAppStore((s) => s.setViewMode);
+  const setLayoutPreset = useAppStore((s) => s.setLayoutPreset);
+  const setReferencePlacement = useAppStore((s) => s.setReferencePlacement);
+  const swapSplitSides = useAppStore((s) => s.swapSplitSides);
+  const resetActiveSplitRatio = useAppStore((s) => s.resetActiveSplitRatio);
+  const setReferenceViewState = useAppStore((s) => s.setReferenceViewState);
+  const referenceDoc = useAppStore((s) => s.referenceDoc);
   const setActiveWorkspaceView = useAppStore((s) => s.setActiveWorkspaceView);
   const requestExportAnnotatedPdf = useAppStore((s) => s.requestExportAnnotatedPdf);
   const setDataDrawerOpen = useAppStore((s) => s.setDataDrawerOpen);
@@ -101,20 +107,43 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
 
         // VIEW
         case 'cmd-view-split':
-          setActiveWorkspaceView('split');
+          setLayoutPreset('graph-writing');
           return;
         case 'cmd-view-graph-only':
-          setActiveWorkspaceView('graph');
+          setLayoutPreset('graph-only');
           return;
         case 'cmd-view-writing-only':
-          setActiveWorkspaceView('writing');
-          return;
-        case 'cmd-view-graph-solver':
-          if (layout.referenceOpen) setReferenceOpen(false);
-          setViewMode('graph-and-solver');
+          setLayoutPreset('writing-only');
           return;
         case 'cmd-view-reference-panel':
-          setActiveWorkspaceView(layout.referenceOpen ? 'split' : 'reference');
+          setLayoutPreset('reference-only');
+          return;
+        case 'cmd-view-reference-writing':
+          setLayoutPreset('reference-writing');
+          return;
+        case 'cmd-view-reference-graph':
+          setLayoutPreset('reference-graph');
+          return;
+        case 'cmd-view-graph-solver':
+          setLayoutPreset('graph-solver');
+          return;
+        case 'cmd-view-ref-left':
+          setReferencePlacement('left');
+          return;
+        case 'cmd-view-ref-right':
+          setReferencePlacement('right');
+          return;
+        case 'cmd-view-ref-above':
+          setReferencePlacement('above');
+          return;
+        case 'cmd-view-ref-below':
+          setReferencePlacement('below');
+          return;
+        case 'cmd-view-swap-sides':
+          swapSplitSides();
+          return;
+        case 'cmd-view-reset-split-50':
+          resetActiveSplitRatio();
           return;
         case 'cmd-view-equations-drawer':
           setDataDrawerOpen(!dataDrawerOpen);
@@ -133,21 +162,47 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
             }
           }
           return;
-        case 'cmd-view-zoom-in':
-          zoomPanelByFactor(activePageKind, 1.2);
+        case 'cmd-view-zoom-in': {
+          const activePanel = resolveActivePanel(layout, activePageKind);
+          if (activePanel === 'reference') {
+            const next = Math.max(0.25, Math.min(4, Number(((referenceDoc?.zoom ?? 1) * 1.2).toFixed(2))));
+            setReferenceViewState({ zoom: next, fitMode: 'custom' });
+          } else {
+            zoomPanelByFactor(activePanel === 'writing' ? 'writing' : 'graph', 1.2);
+          }
           return;
-        case 'cmd-view-zoom-out':
-          zoomPanelByFactor(activePageKind, 1 / 1.2);
+        }
+        case 'cmd-view-zoom-out': {
+          const activePanel = resolveActivePanel(layout, activePageKind);
+          if (activePanel === 'reference') {
+            const next = Math.max(0.25, Math.min(4, Number(((referenceDoc?.zoom ?? 1) / 1.2).toFixed(2))));
+            setReferenceViewState({ zoom: next, fitMode: 'custom' });
+          } else {
+            zoomPanelByFactor(activePanel === 'writing' ? 'writing' : 'graph', 1 / 1.2);
+          }
           return;
-        case 'cmd-view-fit-page':
-          fitPanelPage(activePageKind);
+        }
+        case 'cmd-view-fit-page': {
+          const activePanel = resolveActivePanel(layout, activePageKind);
+          if (activePanel === 'reference') {
+            setReferenceViewState({ fitMode: 'fit-page' });
+          } else {
+            fitPanelPage(activePanel === 'writing' ? 'writing' : 'graph');
+          }
           return;
+        }
         case 'cmd-view-fit-graph':
           fitGraphGrid();
           return;
-        case 'cmd-view-reset-zoom':
-          resetPanelView(activePageKind);
+        case 'cmd-view-reset-zoom': {
+          const activePanel = resolveActivePanel(layout, activePageKind);
+          if (activePanel === 'reference') {
+            setReferenceViewState({ zoom: 1, fitMode: 'custom' });
+          } else {
+            resetPanelView(activePanel === 'writing' ? 'writing' : 'graph');
+          }
           return;
+        }
         case 'cmd-view-themes':
           setActiveModal('appearance');
           return;
@@ -197,24 +252,20 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
           setDataDrawerOpen(true);
           return;
         case 'cmd-solver-simultaneous':
-          if (layout.referenceOpen) setReferenceOpen(false);
           setActiveSolverTab('simultaneous');
-          setViewMode('graph-and-solver');
+          setLayoutPreset('graph-solver');
           return;
         case 'cmd-solver-values':
-          if (layout.referenceOpen) setReferenceOpen(false);
           setActiveSolverTab('values');
-          setViewMode('graph-and-solver');
+          setLayoutPreset('graph-solver');
           return;
         case 'cmd-solver-equations':
-          if (layout.referenceOpen) setReferenceOpen(false);
           setActiveSolverTab('equations');
-          setViewMode('graph-and-solver');
+          setLayoutPreset('graph-solver');
           return;
         case 'cmd-solver-compare':
-          if (layout.referenceOpen) setReferenceOpen(false);
           setActiveSolverTab('compare');
-          setViewMode('graph-and-solver');
+          setLayoutPreset('graph-solver');
           return;
 
         // TEACH
@@ -261,6 +312,9 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
         case 'cmd-help-self-test':
           setActiveModal('self-test');
           return;
+        case 'cmd-help-error-log':
+          setActiveModal('error-log');
+          return;
       }
     },
     [
@@ -271,26 +325,32 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
       exportCompleteProjectJson,
       fitGraphGrid,
       fitPanelPage,
-      layout.referenceOpen,
+      layout,
       notebook.title,
       onToggleFullscreen,
       openUserGuide,
       promptInstall,
+      referenceDoc?.zoom,
+      resetActiveSplitRatio,
       resetDockPosition,
       resetPanelView,
       resetWorkspaceLayout,
       setActiveModal,
       setActiveSolverTab,
+      setActiveWorkspaceView,
       setDataDrawerOpen,
       setDataDrawerTab,
       setFindToolOpen,
+      setLayoutPreset,
       setNotebooksDialogTab,
       setOpenMenuId,
       setReferenceOpen,
+      setReferencePlacement,
+      setReferenceViewState,
       setTeachingPointerEnabled,
       setTeachingStudioOpen,
       setTeachingStudioTab,
-      setViewMode,
+      swapSplitSides,
       teaching.presentationMode,
       teaching.studioOpen,
       teaching.teachingPointerEnabled,
@@ -300,18 +360,31 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
 
   const isCommandActive = useCallback(
     (commandId: string): boolean => {
-      const refOpen = Boolean(layout.referenceOpen);
+      const preset = resolveLayoutPreset(layout);
+      const refPlacement = layout.referencePlacement ?? 'left';
       switch (commandId) {
         case 'cmd-view-split':
-          return !refOpen && layout.viewMode === 'split';
+          return preset === 'graph-writing';
         case 'cmd-view-graph-only':
-          return !refOpen && layout.viewMode === 'graph-only';
+          return preset === 'graph-only';
         case 'cmd-view-writing-only':
-          return !refOpen && layout.viewMode === 'writing-only';
-        case 'cmd-view-graph-solver':
-          return !refOpen && layout.viewMode === 'graph-and-solver';
+          return preset === 'writing-only';
         case 'cmd-view-reference-panel':
-          return refOpen;
+          return preset === 'reference-only';
+        case 'cmd-view-reference-writing':
+          return preset === 'reference-writing';
+        case 'cmd-view-reference-graph':
+          return preset === 'reference-graph';
+        case 'cmd-view-graph-solver':
+          return preset === 'graph-solver';
+        case 'cmd-view-ref-left':
+          return refPlacement === 'left';
+        case 'cmd-view-ref-right':
+          return refPlacement === 'right';
+        case 'cmd-view-ref-above':
+          return refPlacement === 'above';
+        case 'cmd-view-ref-below':
+          return refPlacement === 'below';
         case 'cmd-view-equations-drawer':
           return dataDrawerOpen;
         case 'cmd-view-teaching-drawer':
@@ -347,13 +420,13 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
         case 'cmd-eq-transform-lab':
           return dataDrawerOpen && dataDrawerTab === 'transform';
         case 'cmd-solver-simultaneous':
-          return !refOpen && layout.viewMode === 'graph-and-solver' && activeSolverTab === 'simultaneous';
+          return preset === 'graph-solver' && activeSolverTab === 'simultaneous';
         case 'cmd-solver-values':
-          return !refOpen && layout.viewMode === 'graph-and-solver' && activeSolverTab === 'values';
+          return preset === 'graph-solver' && activeSolverTab === 'values';
         case 'cmd-solver-equations':
-          return !refOpen && layout.viewMode === 'graph-and-solver' && activeSolverTab === 'equations';
+          return preset === 'graph-solver' && activeSolverTab === 'equations';
         case 'cmd-solver-compare':
-          return !refOpen && layout.viewMode === 'graph-and-solver' && activeSolverTab === 'compare';
+          return preset === 'graph-solver' && activeSolverTab === 'compare';
         case 'cmd-teach-presentation':
           return teaching.presentationMode;
         case 'cmd-teach-animations':
@@ -369,6 +442,8 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
           return activeModal === 'user-guide';
         case 'cmd-help-self-test':
           return activeModal === 'self-test';
+        case 'cmd-help-error-log':
+          return activeModal === 'error-log';
         default:
           return false;
       }
@@ -380,8 +455,7 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
       dataDrawerOpen,
       dataDrawerTab,
       isFullscreen,
-      layout.referenceOpen,
-      layout.viewMode,
+      layout,
       teaching.teachingPointerEnabled,
       teaching.presentationMode,
       teaching.studioOpen,

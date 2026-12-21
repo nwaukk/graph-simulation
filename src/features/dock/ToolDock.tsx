@@ -37,8 +37,10 @@ import {
 import type { PdfAnnotationTool, PdfShapeSubKind } from '../../core/types';
 import {
   clampFloatingDockPosition,
-  resolveActiveWorkspaceView,
+  getPanelZoomPct,
+  resolveActivePanel,
   resolveDockOrientation,
+  resolveToolDockDomain,
   type DockPosition,
 } from '../../core/workspace';
 
@@ -111,7 +113,8 @@ export function ToolDock({ slot }: ToolDockProps) {
   const instruments = useAppStore((s) => s.instruments);
   const rulerVisible = useAppStore((s) => s.rulerVisible);
   const views = useAppStore((s) => s.views);
-  const fitZooms = useAppStore((s) => s.fitZooms);
+  const referenceDoc = useAppStore((s) => s.referenceDoc);
+  const setReferenceViewState = useAppStore((s) => s.setReferenceViewState);
   const undoStack = useAppStore((s) => s.undoStack);
   const redoStack = useAppStore((s) => s.redoStack);
   const referenceUndoStack = useAppStore((s) => s.referenceUndoStack);
@@ -130,8 +133,10 @@ export function ToolDock({ slot }: ToolDockProps) {
   const zoomPanelByFactor = useAppStore((s) => s.zoomPanelByFactor);
   const openContextMenu = useAppStore((s) => s.openContextMenu);
 
-  const activeView = resolveActiveWorkspaceView(layout);
-  const isReferenceView = activeView === 'reference';
+  const activePanel = resolveActivePanel(layout, activePageKind);
+  const dockDomain = resolveToolDockDomain(activePanel);
+  const isReferenceView = dockDomain === 'reference';
+  const zoomTargetPanel: 'graph' | 'writing' = activePanel === 'writing' ? 'writing' : 'graph';
 
   const handleActivateToolForCurrentView = (toolId: string) => {
     if (isReferenceView) {
@@ -282,7 +287,7 @@ export function ToolDock({ slot }: ToolDockProps) {
           width: 48,
           height: 44,
         };
-      const itemsCount = getDockToolsByGroupForView(activeGroupMenu, activeView).length;
+      const itemsCount = getDockToolsByGroupForView(activeGroupMenu, dockDomain).length;
       setGroupMenuLayout(
         computeAnchoredMenuRect({
           anchorRect: rect,
@@ -305,7 +310,7 @@ export function ToolDock({ slot }: ToolDockProps) {
       window.removeEventListener('resize', updatePos);
       window.removeEventListener('scroll', updatePos, true);
     };
-  }, [activeGroupMenu, effectiveSlot, isThisSlotActive]);
+  }, [activeGroupMenu, dockDomain, effectiveSlot, isThisSlotActive]);
 
   // Compute portal coordinates for Dock Options menu
   useLayoutEffect(() => {
@@ -493,7 +498,7 @@ export function ToolDock({ slot }: ToolDockProps) {
     !isReferenceView &&
     (instruments.ruler.visible ||
       rulerVisible ||
-      (activeView !== 'writing' && (instruments.protractor.visible || instruments.compass.visible)));
+      (dockDomain !== 'writing' && (instruments.protractor.visible || instruments.compass.visible)));
 
   const isToolActive = (tool: DockToolEntry): boolean => {
     if (!isReferenceView) {
@@ -510,22 +515,42 @@ export function ToolDock({ slot }: ToolDockProps) {
     return activeToolEntry?.group === groupId;
   };
 
-  const visibleGroups: DockGroupMeta[] = getVisibleDockGroupsForView(activeView).filter(
+  const visibleGroups: DockGroupMeta[] = getVisibleDockGroupsForView(dockDomain).filter(
     (g) => !dock.hiddenGroups.includes(g.id),
   );
   const allowedInViewIds = new Set(
-    visibleGroups.flatMap((g) => getDockToolsByGroupForView(g.id, activeView).map((t) => t.id)),
+    visibleGroups.flatMap((g) => getDockToolsByGroupForView(g.id, dockDomain).map((t) => t.id)),
   );
   const pinnedTools: DockToolEntry[] = normalizePinnedTools(dock.pinnedTools)
     .filter((id) => allowedInViewIds.has(id))
     .map((id) => findDockToolById(id))
     .filter((entry): entry is DockToolEntry => Boolean(entry));
 
-  const canUndo = undoStack.length > 0 || referenceUndoStack.length > 0;
-  const canRedo = redoStack.length > 0 || referenceRedoStack.length > 0;
-  const currentView = views[activePageKind];
-  const baseFitZoom = fitZooms[activePageKind] || 1;
-  const zoomPct = Math.round((currentView.zoom / baseFitZoom) * 100);
+  const canUndo = isReferenceView
+    ? referenceUndoStack.length > 0 || undoStack.length > 0
+    : undoStack.length > 0 || referenceUndoStack.length > 0;
+  const canRedo = isReferenceView
+    ? referenceRedoStack.length > 0 || redoStack.length > 0
+    : redoStack.length > 0 || referenceRedoStack.length > 0;
+  const zoomPct = getPanelZoomPct(activePanel, views, referenceDoc?.zoom ?? 1);
+
+  const handleDockZoomStep = (factor: number) => {
+    if (isReferenceView) {
+      const current = referenceDoc?.zoom ?? 1;
+      const next = Math.max(0.25, Math.min(4, Number((current * factor).toFixed(2))));
+      setReferenceViewState({ zoom: next, fitMode: 'custom' });
+      return;
+    }
+    zoomPanelByFactor(zoomTargetPanel, factor);
+  };
+
+  const handleDockFitPage = () => {
+    if (isReferenceView) {
+      setReferenceViewState({ fitMode: 'fit-page' });
+      return;
+    }
+    fitPanelPage(zoomTargetPanel);
+  };
 
   const showLabel = !isCompact && (isHorizontal || !isPhone);
 
@@ -579,7 +604,7 @@ export function ToolDock({ slot }: ToolDockProps) {
   const renderGroupMenuPortal = () => {
     if (!activeGroupMenu || !groupMenuLayout || typeof document === 'undefined') return null;
     const meta = visibleGroups.find((g) => g.id === activeGroupMenu);
-    const tools = getDockToolsByGroupForView(activeGroupMenu, activeView);
+    const tools = getDockToolsByGroupForView(activeGroupMenu, dockDomain);
     const isSheet = groupMenuLayout.mode === 'bottom-sheet';
 
     const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1208,7 +1233,7 @@ export function ToolDock({ slot }: ToolDockProps) {
         >
           <button
             type="button"
-            onClick={() => zoomPanelByFactor(activePageKind, 1 / 1.2)}
+            onClick={() => handleDockZoomStep(1 / 1.2)}
             title="Zoom out (-)"
             aria-label="Zoom out"
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded hover:opacity-85"
@@ -1219,7 +1244,7 @@ export function ToolDock({ slot }: ToolDockProps) {
 
           <button
             type="button"
-            onClick={() => fitPanelPage(activePageKind)}
+            onClick={handleDockFitPage}
             title="Fit page to window (0)"
             aria-label={`Zoom ${zoomPct}%, click to fit page`}
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded px-1 text-[11px] font-bold tabular-nums hover:opacity-85"
@@ -1233,7 +1258,7 @@ export function ToolDock({ slot }: ToolDockProps) {
 
           <button
             type="button"
-            onClick={() => zoomPanelByFactor(activePageKind, 1.2)}
+            onClick={() => handleDockZoomStep(1.2)}
             title="Zoom in (+)"
             aria-label="Zoom in"
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded hover:opacity-85"
@@ -1305,8 +1330,11 @@ export function ToolDock({ slot }: ToolDockProps) {
           aria-label="Tool groups"
         >
           {visibleGroups.map((group) => {
-            const lastTool = resolveGroupLastTool(group.id, dock.lastUsedByGroup);
             const active = isGroupActive(group.id);
+            const displayedTool =
+              active && activeToolEntry && activeToolEntry.group === group.id
+                ? activeToolEntry
+                : resolveGroupLastTool(group.id, dock.lastUsedByGroup);
             const isOpen = activeGroupMenu === group.id;
 
             return (
@@ -1342,10 +1370,10 @@ export function ToolDock({ slot }: ToolDockProps) {
                       longPressFiredRef.current = false;
                       return;
                     }
-                    handleActivateToolForCurrentView(lastTool.id);
+                    handleActivateToolForCurrentView(displayedTool.id);
                   }}
-                  title={`${lastTool.label}${lastTool.shortcut ? ` (${lastTool.shortcut})` : ''} — ${group.label} (hold or tap arrow for more)`}
-                  aria-label={`${group.shortLabel}: ${lastTool.label}`}
+                  title={`${displayedTool.label}${displayedTool.shortcut ? ` (${displayedTool.shortcut})` : ''} — ${group.label} (hold or tap arrow for more)`}
+                  aria-label={`${group.shortLabel}: ${displayedTool.label}`}
                   aria-pressed={active}
                   className={`inline-flex min-h-[44px] min-w-[44px] flex-1 items-center text-xs font-bold transition-colors ${
                     showLabel ? 'justify-start gap-1.5 px-2' : 'justify-center px-1.5'
@@ -1362,9 +1390,9 @@ export function ToolDock({ slot }: ToolDockProps) {
                         }
                   }
                 >
-                  <CatalogIcon id={lastTool.icon} className="h-4 w-4 shrink-0" />
+                  <CatalogIcon id={displayedTool.icon} className="h-4 w-4 shrink-0" />
                   {showLabel && (
-                    <span className="truncate">{lastTool.shortLabel}</span>
+                    <span className="truncate">{displayedTool.shortLabel}</span>
                   )}
                 </button>
 

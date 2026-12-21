@@ -66,7 +66,11 @@ import {
   snapGraphPointToGrid,
 } from '../core/scalesAndAxes';
 import { resolveThemePalette } from '../core/themes';
-import { getViewPanelPrefs, resolveActiveWorkspaceView } from '../core/workspace';
+import {
+  getViewPanelPrefs,
+  resolveActivePanel,
+  resolveActiveWorkspaceView,
+} from '../core/workspace';
 import {
   EQUATION_PALETTE,
   type EquationLineStyle,
@@ -335,6 +339,7 @@ export function ContextMenuPortal() {
   const resetDockPosition = useAppStore((s) => s.resetDockPosition);
 
   const activeView = resolveActiveWorkspaceView(layout);
+  const activePanelKind = resolveActivePanel(layout, activePageKind);
 
   const palette = resolveThemePalette(appearance);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -1392,7 +1397,7 @@ export function ContextMenuPortal() {
     });
 
   const isRefContext =
-    activeView === 'reference' || contextMenu.target.area === 'reference';
+    activePanelKind === 'reference' || contextMenu.target.area === 'reference';
   const canUndoQuick = isRefContext
     ? referenceUndoStack.length > 0 || undoStack.length > 0
     : undoStack.length > 0;
@@ -1400,11 +1405,7 @@ export function ContextMenuPortal() {
     ? referenceRedoStack.length > 0 || redoStack.length > 0
     : redoStack.length > 0;
   const targetSlot: 'graph' | 'writing' =
-    activeView === 'writing'
-      ? 'writing'
-      : activeView === 'graph'
-        ? 'graph'
-        : activePageKind;
+    activePanelKind === 'writing' ? 'writing' : 'graph';
 
   const isQuickToolActive = (id: QuickToolStripId): boolean => {
     if (isRefContext) {

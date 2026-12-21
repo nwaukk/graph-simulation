@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlertCircle,
   AlignJustify,
   ArrowRightLeft,
   ArrowUpRight,
@@ -232,5 +233,7 @@ export function CatalogIcon({ id, className = 'h-4 w-4 shrink-0' }: CatalogIconP
       return <HelpCircle className={className} aria-hidden="true" />;
     case 'check-square':
       return <CheckSquare className={className} aria-hidden="true" />;
+    case 'alert-circle':
+      return <AlertCircle className={className} aria-hidden="true" />;
   }
 }

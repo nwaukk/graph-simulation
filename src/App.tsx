@@ -16,7 +16,7 @@ import { resolveThemePalette } from './core/themes';
 import { getAnimationStepCount } from './core/teaching';
 import type { ImageObject, TextObject } from './core/types';
 import { usePrefersReducedMotion } from './core/useReducedMotion';
-import { resolveActiveWorkspaceView } from './core/workspace';
+import { resolveActivePanel } from './core/workspace';
 import { AppearanceDialog } from './features/appearance/AppearanceDialog';
 import { FindToolPalette } from './features/dock/FindToolPalette';
 import { ToolDock } from './features/dock/ToolDock';
@@ -30,6 +30,7 @@ import { CalibrationDialog } from './features/paper/CalibrationDialog';
 import { GridSettingsPanel } from './features/paper/GridSettingsPanel';
 import { RuledSettingsPanel } from './features/paper/RuledSettingsPanel';
 import { ScaleAxisPaperDialog } from './features/paper/ScaleAxisPaperDialog';
+import { ErrorLogDialog } from './features/help/ErrorLogDialog';
 import { UserGuideDialog } from './features/help/UserGuideDialog';
 import { PwaUpdateBanner } from './features/pwa/PwaStatusBar';
 import { SelfTestDialog } from './features/selftest/SelfTestDialog';
@@ -99,7 +100,10 @@ export default function App() {
   const activeRuledPageId = useAppStore((s) => s.activeRuledPageId);
   const openContextMenu = useAppStore((s) => s.openContextMenu);
   const layout = useAppStore((s) => s.layout);
-  const setActiveWorkspaceView = useAppStore((s) => s.setActiveWorkspaceView);
+  const resetWorkspaceLayout = useAppStore((s) => s.resetWorkspaceLayout);
+  const setLayoutPreset = useAppStore((s) => s.setLayoutPreset);
+  const setReferenceViewState = useAppStore((s) => s.setReferenceViewState);
+  const toggleReferenceToolbarBars = useAppStore((s) => s.toggleReferenceToolbarBars);
   const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
   const setActiveGraphPage = useAppStore((s) => s.setActiveGraphPage);
   const setActiveRuledPage = useAppStore((s) => s.setActiveRuledPage);
@@ -464,31 +468,51 @@ export default function App() {
       if (e.altKey && !mod) {
         if (e.key === '1') {
           e.preventDefault();
-          setActiveWorkspaceView('graph');
+          setLayoutPreset('graph-only');
           return;
         }
         if (e.key === '2') {
           e.preventDefault();
-          setActiveWorkspaceView('writing');
+          setLayoutPreset('writing-only');
           return;
         }
         if (e.key === '3') {
           e.preventDefault();
-          setActiveWorkspaceView('reference');
+          setLayoutPreset('reference-only');
           return;
         }
         if (e.key === '4') {
           e.preventDefault();
-          setActiveWorkspaceView('split');
+          setLayoutPreset('graph-writing');
+          return;
+        }
+        if (e.key === '5') {
+          e.preventDefault();
+          setLayoutPreset('reference-writing');
+          return;
+        }
+        if (e.key === '6') {
+          e.preventDefault();
+          setLayoutPreset('reference-graph');
+          return;
+        }
+        if (e.key === '7') {
+          e.preventDefault();
+          setLayoutPreset('graph-solver');
+          return;
+        }
+        if (e.key.toLowerCase() === 't') {
+          e.preventDefault();
+          toggleReferenceToolbarBars();
           return;
         }
       }
 
       if ((e.key === 'PageUp' || e.key === 'PageDown') && !mod && !e.altKey) {
         const st = useAppStore.getState();
-        const activeView = resolveActiveWorkspaceView(st.layout);
+        const activePanel = resolveActivePanel(st.layout, st.activePageKind);
         const delta = e.key === 'PageUp' ? -1 : 1;
-        if (activeView === 'reference') {
+        if (activePanel === 'reference') {
           if (st.referenceDoc && st.referenceDoc.pageCount > 1) {
             e.preventDefault();
             const nextPage = Math.max(
@@ -499,14 +523,7 @@ export default function App() {
           }
           return;
         }
-        const kind: 'graph' | 'ruled' =
-          activeView === 'writing'
-            ? 'ruled'
-            : activeView === 'graph'
-              ? 'graph'
-              : st.activePageKind === 'writing'
-                ? 'ruled'
-                : 'graph';
+        const kind: 'graph' | 'ruled' = activePanel === 'writing' ? 'ruled' : 'graph';
         const pages = st.notebook.pages.filter((p) => p.kind === kind);
         if (pages.length > 1) {
           const currentId = kind === 'graph' ? st.activeGraphPageId : st.activeRuledPageId;
@@ -526,13 +543,33 @@ export default function App() {
 
       if (e.key === '+' || e.key === '=') {
         e.preventDefault();
-        zoomPanelByFactor(activePageKind, 1.2);
+        const st = useAppStore.getState();
+        const activePanel = resolveActivePanel(st.layout, st.activePageKind);
+        if (activePanel === 'reference') {
+          const next = Math.max(0.25, Math.min(4, Number(((st.referenceDoc?.zoom ?? 1) * 1.2).toFixed(2))));
+          setReferenceViewState({ zoom: next, fitMode: 'custom' });
+        } else {
+          zoomPanelByFactor(activePanel === 'writing' ? 'writing' : 'graph', 1.2);
+        }
       } else if (e.key === '-' || e.key === '_') {
         e.preventDefault();
-        zoomPanelByFactor(activePageKind, 1 / 1.2);
+        const st = useAppStore.getState();
+        const activePanel = resolveActivePanel(st.layout, st.activePageKind);
+        if (activePanel === 'reference') {
+          const next = Math.max(0.25, Math.min(4, Number(((st.referenceDoc?.zoom ?? 1) / 1.2).toFixed(2))));
+          setReferenceViewState({ zoom: next, fitMode: 'custom' });
+        } else {
+          zoomPanelByFactor(activePanel === 'writing' ? 'writing' : 'graph', 1 / 1.2);
+        }
       } else if (e.key === '0' && !mod) {
         e.preventDefault();
-        fitPanelPage(activePageKind);
+        const st = useAppStore.getState();
+        const activePanel = resolveActivePanel(st.layout, st.activePageKind);
+        if (activePanel === 'reference') {
+          setReferenceViewState({ fitMode: 'fit-page' });
+        } else {
+          fitPanelPage(activePanel === 'writing' ? 'writing' : 'graph');
+        }
       } else if (!mod && !e.altKey) {
         const lower = e.key.toLowerCase();
         if (lower === 'v') {
@@ -698,14 +735,16 @@ export default function App() {
     setActiveModal,
     setActiveRuledPage,
     setActiveTool,
-    setActiveWorkspaceView,
+    setLayoutPreset,
     setFindToolOpen,
     setOpenMenuId,
     setReferencePage,
+    setReferenceViewState,
     setSelectedObjectIds,
     setSpacePanActive,
     teaching.presentationMode,
     toggleFocusMode,
+    toggleReferenceToolbarBars,
     undo,
     ungroupSelectedObjects,
     zoomPanelByFactor,
@@ -763,7 +802,7 @@ export default function App() {
               color: palette.textPrimary,
             }}
           >
-            Opening your mathematics graph booklet…
+            Loading your notebook…
           </div>
         </div>
       ) : loadError ? (
@@ -842,7 +881,9 @@ export default function App() {
             )}
 
             {/* Central resizable/tabbed workspace */}
-            <WorkspaceArea />
+            <ErrorBoundary panelName="Workspace" onResetPanel={resetWorkspaceLayout}>
+              <WorkspaceArea />
+            </ErrorBoundary>
 
             {/* Docked or floating Equations & Data Table drawer */}
             {!teaching.presentationMode && (
@@ -955,6 +996,10 @@ export default function App() {
 
       <ErrorBoundary panelName="Self-test">
         <SelfTestDialog />
+      </ErrorBoundary>
+
+      <ErrorBoundary panelName="Error log">
+        <ErrorLogDialog />
       </ErrorBoundary>
 
       <FindToolPalette

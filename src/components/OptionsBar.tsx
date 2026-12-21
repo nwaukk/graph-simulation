@@ -8,7 +8,12 @@ import {
   clampInkOpacity,
 } from '../core/ink';
 import { resolveThemePalette } from '../core/themes';
-import { getViewPanelPrefs, resolveActiveWorkspaceView } from '../core/workspace';
+import {
+  getViewPanelPrefs,
+  resolveActivePanel,
+  resolveActiveWorkspaceView,
+  resolveToolDockDomain,
+} from '../core/workspace';
 import type { EraserMode, PdfShapeSubKind, StrokeDashStyle } from '../core/types';
 import { useAppStore } from '../state/useAppStore';
 
@@ -26,6 +31,7 @@ const ERASER_MODES: ReadonlyArray<{ id: EraserMode; label: string }> = [
 export function OptionsBar() {
   const appearance = useAppStore((s) => s.appearance);
   const layout = useAppStore((s) => s.layout);
+  const activePageKind = useAppStore((s) => s.activePageKind);
   const activeTool = useAppStore((s) => s.activeTool);
   const inkSettings = useAppStore((s) => s.inkSettings);
   const updateInkSettings = useAppStore((s) => s.updateInkSettings);
@@ -51,6 +57,8 @@ export function OptionsBar() {
 
   const palette = resolveThemePalette(appearance);
   const activeView = resolveActiveWorkspaceView(layout);
+  const activePanel = resolveActivePanel(layout, activePageKind);
+  const dockDomain = resolveToolDockDomain(activePanel);
   const panelPrefs = getViewPanelPrefs(layout, activeView);
   const penOpacity = clampInkOpacity(inkSettings.penOpacity);
 
@@ -571,15 +579,15 @@ export function OptionsBar() {
       role="toolbar"
       aria-label="Active tool options"
       onPointerDown={(e) => e.stopPropagation()}
-      className="flex min-h-[38px] shrink-0 items-center gap-2.5 overflow-x-auto border-b px-3 py-1"
+      className="flex min-h-[38px] shrink-0 items-center gap-2 border-b px-3 py-1 overflow-hidden"
       style={{
         backgroundColor: palette.surfaceAltBg,
         borderColor: palette.borderColor,
         color: palette.textPrimary,
       }}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2.5 whitespace-nowrap">
-        {activeView === 'reference' ? renderReferenceControls() : renderCanvasControls()}
+      <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-x-auto whitespace-nowrap">
+        {dockDomain === 'reference' ? renderReferenceControls() : renderCanvasControls()}
       </div>
       <button
         type="button"
