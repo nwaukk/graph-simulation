@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, Share2, WifiOff, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
+import { isDesktopBuild } from '../../core/desktop';
 import { recordAppError } from '../../core/errorLog';
 import { resolveThemePalette } from '../../core/themes';
 import { useAppStore } from '../../state/useAppStore';
@@ -45,6 +46,10 @@ export function PwaUpdateBanner() {
       window.removeEventListener('offline', goOffline);
     };
   }, []);
+
+  if (isDesktopBuild()) {
+    return null;
+  }
 
   const showUpdate = needRefresh && !dismissedUpdate;
   if (!showUpdate && isOnline) {

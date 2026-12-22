@@ -10,6 +10,7 @@ import {
   type CatalogSearchResult,
 } from '../../core/toolCatalog';
 import { useAppStore } from '../../state/useAppStore';
+import { isDesktopBuild } from '../../core/desktop';
 import { IosInstallModal } from '../pwa/PwaStatusBar';
 import { useTopMenuCommandRunner } from './useTopMenuCommandRunner';
 
@@ -66,7 +67,11 @@ export function FindToolPalette({
   });
 
   const results = useMemo(
-    () => searchToolAndCommandCatalog(query, { installAvailable }),
+    () =>
+      searchToolAndCommandCatalog(query, {
+        installAvailable,
+        desktopAvailable: isDesktopBuild(),
+      }),
     [installAvailable, query],
   );
 

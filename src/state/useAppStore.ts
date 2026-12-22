@@ -44,8 +44,10 @@ import {
   clampZoom,
   computeFitBoxView,
   computeFitPageView,
+  computeFitWidthView,
   DEFAULT_PX_PER_MM,
   sanitizeViewTransform,
+  WRITING_FIT_MARGIN_PX,
   zoomViewAtScreenPoint,
   type ScreenPoint,
   type ViewTransform,
@@ -170,6 +172,7 @@ import {
   resolveActivePanel,
   resolveActiveWorkspaceView,
   resolveLayoutPreset,
+  resolveWritingFitMode,
   sanitizeFiniteNumber,
   sanitizePanelSize,
   sanitizeReferenceToolbarPrefs,
@@ -192,6 +195,7 @@ import {
   type WorkspaceLayoutConfig,
   type WorkspaceLayoutPresetId,
   type WorkspacePanelKind,
+  type WritingFitMode,
 } from '../core/workspace';
 import { normaliseEquationInput, parseEquation } from '../core/equations';
 import {
@@ -294,7 +298,9 @@ export type ActivePanel =
   | 'blank-paper'
   | 'self-test'
   | 'user-guide'
-  | 'error-log';
+  | 'error-log'
+  | 'desktop-troubleshooting'
+  | 'desktop-about';
 
 export type PanelId = 'graph' | 'writing';
 
@@ -511,6 +517,9 @@ interface AppState {
   zoomPanelAtPoint: (panel: PanelId, nextZoom: number, anchor: ScreenPoint) => void;
   zoomPanelByFactor: (panel: PanelId, factor: number, anchor?: ScreenPoint) => void;
   fitPanelPage: (panel: PanelId) => void;
+  fitWritingWidth: (options?: { preserveScroll?: boolean }) => void;
+  setWritingFitMode: (mode: WritingFitMode) => void;
+  applyWritingFitMode: (options?: { preserveScroll?: boolean }) => void;
   fitGraphGrid: () => void;
   resetPanelView: (panel: PanelId) => void;
 
@@ -2016,7 +2025,14 @@ export const useAppStore = create<AppState>((set, get) => {
       );
       const safePxPerMm = sanitizeFiniteNumber(state.pxPerMm, DEFAULT_PX_PER_MM, 1, 20);
       const fitView = sanitizeViewTransform(
-        computeFitPageView(safeW, safeH, dims.widthMm, dims.heightMm, safePxPerMm, 20),
+        computeFitPageView(
+          safeW,
+          safeH,
+          dims.widthMm,
+          dims.heightMm,
+          safePxPerMm,
+          panel === 'writing' ? WRITING_FIT_MARGIN_PX : 20,
+        ),
         safePxPerMm,
       );
 
@@ -2026,7 +2042,38 @@ export const useAppStore = create<AppState>((set, get) => {
       const wasAtFit = Math.abs(currentView.zoom - prevFitZoom) < 0.025;
 
       let initialOrUpdatedView = currentView;
-      if (wasUninitialized) {
+      if (panel === 'writing') {
+        const writingMode = resolveWritingFitMode(state.layout);
+        if (writingMode === 'fit-width') {
+          initialOrUpdatedView = sanitizeViewTransform(
+            computeFitWidthView(
+              safeW,
+              safeH,
+              dims.widthMm,
+              dims.heightMm,
+              safePxPerMm,
+              WRITING_FIT_MARGIN_PX,
+              wasUninitialized ? null : currentView,
+            ),
+            safePxPerMm,
+          );
+        } else if (writingMode === 'fit-page') {
+          initialOrUpdatedView = fitView;
+        } else if (wasUninitialized) {
+          initialOrUpdatedView = sanitizeViewTransform(
+            computeFitWidthView(
+              safeW,
+              safeH,
+              dims.widthMm,
+              dims.heightMm,
+              safePxPerMm,
+              WRITING_FIT_MARGIN_PX,
+              null,
+            ),
+            safePxPerMm,
+          );
+        }
+      } else if (wasUninitialized) {
         if (dims.isLargeCanvas) {
           // For large scrolling canvas, start at 100% zoom centred on the grid origin
           const graphPage = resolveActiveGraphPage(state.notebook, state.activeGraphPageId);
@@ -2111,10 +2158,25 @@ export const useAppStore = create<AppState>((set, get) => {
     zoomPanelAtPoint: (panel, nextZoom, anchor) => {
       set((state) => {
         const current = state.views[panel];
+        const nextView = zoomViewAtScreenPoint(current, nextZoom, anchor);
+        if (panel === 'writing' && resolveWritingFitMode(state.layout) !== 'manual') {
+          const nextLayout: WorkspaceLayoutConfig = {
+            ...state.layout,
+            writingFitMode: 'manual',
+          };
+          persistPrefs({ ...state, layout: nextLayout });
+          return {
+            layout: nextLayout,
+            views: {
+              ...state.views,
+              [panel]: nextView,
+            },
+          };
+        }
         return {
           views: {
             ...state.views,
-            [panel]: zoomViewAtScreenPoint(current, nextZoom, anchor),
+            [panel]: nextView,
           },
         };
       });
@@ -2129,10 +2191,26 @@ export const useAppStore = create<AppState>((set, get) => {
         yPx: size.height > 0 ? size.height / 2 : 200,
       };
       const nextZoom = clampZoom(current.zoom * factor);
+      const nextView = zoomViewAtScreenPoint(current, nextZoom, targetAnchor);
+      if (panel === 'writing' && resolveWritingFitMode(state.layout) !== 'manual') {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          writingFitMode: 'manual',
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        set({
+          layout: nextLayout,
+          views: {
+            ...state.views,
+            [panel]: nextView,
+          },
+        });
+        return;
+      }
       set({
         views: {
           ...state.views,
-          [panel]: zoomViewAtScreenPoint(current, nextZoom, targetAnchor),
+          [panel]: nextView,
         },
       });
     },
@@ -2140,7 +2218,18 @@ export const useAppStore = create<AppState>((set, get) => {
     fitPanelPage: (panel) => {
       const state = get();
       const size = state.panelSizesPx[panel];
-      if (size.width <= 0 || size.height <= 0) return;
+      const isWriting = panel === 'writing';
+      const nextLayout: WorkspaceLayoutConfig | null =
+        isWriting && resolveWritingFitMode(state.layout) !== 'fit-page'
+          ? { ...state.layout, writingFitMode: 'fit-page' }
+          : null;
+      if (nextLayout) {
+        persistPrefs({ ...state, layout: nextLayout });
+      }
+      if (size.width <= 0 || size.height <= 0) {
+        if (nextLayout) set({ layout: nextLayout });
+        return;
+      }
       const dims = getPageDimensionsMm(
         state.notebook,
         panel,
@@ -2153,12 +2242,86 @@ export const useAppStore = create<AppState>((set, get) => {
         dims.widthMm,
         dims.heightMm,
         state.pxPerMm,
-        20,
+        isWriting ? WRITING_FIT_MARGIN_PX : 20,
       );
       set({
+        ...(nextLayout ? { layout: nextLayout } : {}),
         fitZooms: { ...state.fitZooms, [panel]: fit.zoom },
         views: { ...state.views, [panel]: fit },
       });
+    },
+
+    fitWritingWidth: (options) => {
+      const state = get();
+      const size = state.panelSizesPx.writing;
+      const nextLayout: WorkspaceLayoutConfig | null =
+        resolveWritingFitMode(state.layout) !== 'fit-width'
+          ? { ...state.layout, writingFitMode: 'fit-width' }
+          : null;
+      if (nextLayout) {
+        persistPrefs({ ...state, layout: nextLayout });
+      }
+      if (size.width <= 0 || size.height <= 0) {
+        if (nextLayout) set({ layout: nextLayout });
+        return;
+      }
+      const dims = getPageDimensionsMm(
+        state.notebook,
+        'writing',
+        state.activeGraphPageId,
+        state.activeRuledPageId,
+      );
+      const safePxPerMm = sanitizeFiniteNumber(state.pxPerMm, DEFAULT_PX_PER_MM, 1, 20);
+      const prevView =
+        options?.preserveScroll === false
+          ? null
+          : sanitizeViewTransform(state.views.writing, safePxPerMm);
+      const fit = sanitizeViewTransform(
+        computeFitWidthView(
+          size.width,
+          size.height,
+          dims.widthMm,
+          dims.heightMm,
+          safePxPerMm,
+          WRITING_FIT_MARGIN_PX,
+          prevView,
+        ),
+        safePxPerMm,
+      );
+      set({
+        ...(nextLayout ? { layout: nextLayout } : {}),
+        views: { ...state.views, writing: fit },
+      });
+    },
+
+    setWritingFitMode: (mode) => {
+      const state = get();
+      if (mode === 'fit-width') {
+        get().fitWritingWidth({ preserveScroll: true });
+        return;
+      }
+      if (mode === 'fit-page') {
+        get().fitPanelPage('writing');
+        return;
+      }
+      if (resolveWritingFitMode(state.layout) !== 'manual') {
+        const nextLayout: WorkspaceLayoutConfig = {
+          ...state.layout,
+          writingFitMode: 'manual',
+        };
+        persistPrefs({ ...state, layout: nextLayout });
+        set({ layout: nextLayout });
+      }
+    },
+
+    applyWritingFitMode: (options) => {
+      const state = get();
+      const mode = resolveWritingFitMode(state.layout);
+      if (mode === 'fit-width') {
+        get().fitWritingWidth({ preserveScroll: options?.preserveScroll ?? false });
+      } else if (mode === 'fit-page') {
+        get().fitPanelPage('writing');
+      }
     },
 
     fitGraphGrid: () => {
@@ -2185,6 +2348,10 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     resetPanelView: (panel) => {
+      if (panel === 'writing') {
+        get().fitWritingWidth({ preserveScroll: false });
+        return;
+      }
       const state = get();
       const size = state.panelSizesPx[panel];
       const dims = getPageDimensionsMm(
@@ -2841,7 +3008,7 @@ export const useAppStore = create<AppState>((set, get) => {
         }
       }
       if (shouldSyncRuled) {
-        get().fitPanelPage('writing');
+        get().applyWritingFitMode({ preserveScroll: false });
       }
     },
 
@@ -2926,7 +3093,7 @@ export const useAppStore = create<AppState>((set, get) => {
           get().fitPanelPage('graph');
         }
         if (shouldSyncRuled) {
-          get().fitPanelPage('writing');
+          get().applyWritingFitMode({ preserveScroll: false });
         }
       } else {
         const prevPatch = {
@@ -4625,7 +4792,9 @@ export const useAppStore = create<AppState>((set, get) => {
         editingTextId: null,
       });
       if (!savedView) {
-        get().fitPanelPage('writing');
+        get().applyWritingFitMode({ preserveScroll: false });
+      } else if (resolveWritingFitMode(get().layout) !== 'manual') {
+        get().applyWritingFitMode({ preserveScroll: true });
       }
     },
 
@@ -4690,7 +4859,7 @@ export const useAppStore = create<AppState>((set, get) => {
         return nextState;
       });
       get().fitPanelPage('graph');
-      get().fitPanelPage('writing');
+      get().applyWritingFitMode({ preserveScroll: false });
     },
 
     renameNotebookById: async (notebookId, title) => {
@@ -4775,7 +4944,7 @@ export const useAppStore = create<AppState>((set, get) => {
         return nextState;
       });
       get().fitPanelPage('graph');
-      get().fitPanelPage('writing');
+      get().applyWritingFitMode({ preserveScroll: false });
     },
 
     deleteNotebookById: async (notebookId) => {
@@ -4815,7 +4984,7 @@ export const useAppStore = create<AppState>((set, get) => {
           return nextState;
         });
         get().fitPanelPage('graph');
-        get().fitPanelPage('writing');
+        get().applyWritingFitMode({ preserveScroll: false });
       } else {
         set({
           notebookSummaries: remaining.map(summarizeNotebook),
@@ -4864,7 +5033,7 @@ export const useAppStore = create<AppState>((set, get) => {
           pageViewsById: nextPageViews,
           selectedObjectIds: [],
         });
-        get().fitPanelPage('writing');
+        get().applyWritingFitMode({ preserveScroll: false });
       }
     },
 
@@ -4883,7 +5052,7 @@ export const useAppStore = create<AppState>((set, get) => {
           get().fitPanelPage('graph');
         } else {
           set({ activeRuledPageId: added.id, activePageKind: 'writing' });
-          get().fitPanelPage('writing');
+          get().applyWritingFitMode({ preserveScroll: false });
         }
       }
     },
@@ -4992,7 +5161,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
 
       get().fitPanelPage('graph');
-      get().fitPanelPage('writing');
+      get().applyWritingFitMode({ preserveScroll: false });
 
       return {
         ok: true,
@@ -5052,7 +5221,7 @@ export const useAppStore = create<AppState>((set, get) => {
         saveError: null,
       }));
       get().fitPanelPage('graph');
-      get().fitPanelPage('writing');
+      get().applyWritingFitMode({ preserveScroll: false });
     },
 
     openContextMenu: (target, clientX, clientY) =>

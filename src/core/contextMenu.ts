@@ -154,7 +154,8 @@ export type QuickToolStripId =
   | 'redo'
   | 'zoom-in'
   | 'zoom-out'
-  | 'fit';
+  | 'fit'
+  | 'fit-width';
 
 export interface QuickToolStripItem {
   id: QuickToolStripId;
@@ -174,6 +175,7 @@ export const QUICK_TOOLS_STRIP: ReadonlyArray<QuickToolStripItem> = [
   { id: 'zoom-in', label: 'Zoom in', shortcut: '+' },
   { id: 'zoom-out', label: 'Zoom out', shortcut: '−' },
   { id: 'fit', label: 'Fit', shortcut: '0' },
+  { id: 'fit-width', label: 'Fit width', shortcut: 'Alt+W' },
 ];
 
 export type ContextMenuSection = 'clipboard' | 'area' | 'destructive';

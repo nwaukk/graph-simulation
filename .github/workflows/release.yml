@@ -1,0 +1,352 @@
+name: Build & Publish Desktop Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and upload (must look like v1.0.0)'
+        required: true
+        type: string
+      build_linux:
+        description: 'Also build Linux AppImage'
+        required: false
+        default: false
+        type: boolean
+      build_macos:
+        description: 'Also build macOS DMG'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Check tag format (vX.Y.Z)
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "release" ]; then
+            TAG="$RELEASE_TAG"
+          else
+            TAG="$INPUT_TAG"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag '$TAG'. Tags must be in the form vX.Y.Z (for example v1.0.0 or v1.2.3)."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Validated release tag $TAG (app version $VERSION)."
+
+  build-windows:
+    name: Build Windows installer & portable
+    needs: validate
+    runs-on: windows-latest
+    env:
+      TAG: ${{ needs.validate.outputs.tag }}
+      APP_VERSION: ${{ needs.validate.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-desktop-${{ hashFiles('package-lock.json', 'desktop/package-lock.json', 'package.json', 'desktop/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-desktop-
+
+      - name: Install root dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build web app for desktop
+        env:
+          VITE_DESKTOP: '1'
+        run: npx vite build --base ./
+
+      - name: Copy web build into desktop/app
+        run: node desktop/scripts/copy-app.mjs
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Prepare desktop icon
+        working-directory: desktop
+        run: node scripts/build-icon.mjs
+
+      - name: Set desktop app version from release tag
+        working-directory: desktop
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            pkg.version = process.env.APP_VERSION;
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+            console.log('Set desktop/package.json version to ' + pkg.version);
+          "
+
+      - name: Build Windows installer and portable exe
+        working-directory: desktop
+        run: npx electron-builder --win --config electron-builder.yml --publish never
+
+      - name: Verify expected Windows release files
+        working-directory: desktop/release
+        run: |
+          ls -la
+          test -f "GraphBook-Pro-${APP_VERSION}-Setup.exe" || { echo "::error::Missing Setup.exe"; exit 1; }
+          test -f "GraphBook-Pro-${APP_VERSION}-Portable.exe" || { echo "::error::Missing Portable.exe"; exit 1; }
+          test -f "latest.yml" || { echo "::error::Missing latest.yml"; exit 1; }
+
+      - name: Save Windows installers as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphbook-pro-windows-${{ needs.validate.outputs.tag }}
+          if-no-files-found: error
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.blockmap
+            desktop/release/latest.yml
+
+      - name: Upload Windows installers to GitHub Release
+        working-directory: desktop/release
+        run: |
+          FILES=()
+          for f in *.exe *.blockmap latest.yml; do
+            if [ -f "$f" ]; then
+              FILES+=("$f")
+            fi
+          done
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "::error::No Windows release files found to upload."
+            exit 1
+          fi
+          gh release upload "$TAG" "${FILES[@]}" --clobber
+
+  build-linux:
+    name: Build Linux AppImage
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && inputs.build_linux == true
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.validate.outputs.tag }}
+      APP_VERSION: ${{ needs.validate.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-desktop-${{ hashFiles('package-lock.json', 'desktop/package-lock.json', 'package.json', 'desktop/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-desktop-
+
+      - name: Install root dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build web app for desktop
+        env:
+          VITE_DESKTOP: '1'
+        run: npx vite build --base ./
+
+      - name: Copy web build into desktop/app
+        run: node desktop/scripts/copy-app.mjs
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Prepare desktop icon
+        working-directory: desktop
+        run: node scripts/build-icon.mjs
+
+      - name: Set desktop app version from release tag
+        working-directory: desktop
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            pkg.version = process.env.APP_VERSION;
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+          "
+
+      - name: Build Linux AppImage
+        working-directory: desktop
+        run: npx electron-builder --linux --config electron-builder.yml --publish never
+
+      - name: Save Linux AppImage as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphbook-pro-linux-${{ needs.validate.outputs.tag }}
+          if-no-files-found: error
+          path: |
+            desktop/release/*.AppImage
+            desktop/release/latest-linux.yml
+
+      - name: Upload Linux AppImage to GitHub Release
+        working-directory: desktop/release
+        run: |
+          FILES=()
+          for f in *.AppImage latest-linux.yml; do
+            if [ -f "$f" ]; then
+              FILES+=("$f")
+            fi
+          done
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "::error::No Linux release files found to upload."
+            exit 1
+          fi
+          gh release upload "$TAG" "${FILES[@]}" --clobber
+
+  build-macos:
+    name: Build macOS DMG
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos == true
+    runs-on: macos-latest
+    env:
+      TAG: ${{ needs.validate.outputs.tag }}
+      APP_VERSION: ${{ needs.validate.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-desktop-${{ hashFiles('package-lock.json', 'desktop/package-lock.json', 'package.json', 'desktop/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-desktop-
+
+      - name: Install root dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build web app for desktop
+        env:
+          VITE_DESKTOP: '1'
+        run: npx vite build --base ./
+
+      - name: Copy web build into desktop/app
+        run: node desktop/scripts/copy-app.mjs
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Prepare desktop icon
+        working-directory: desktop
+        run: node scripts/build-icon.mjs
+
+      - name: Set desktop app version from release tag
+        working-directory: desktop
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            pkg.version = process.env.APP_VERSION;
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+          "
+
+      - name: Build macOS DMG
+        working-directory: desktop
+        run: npx electron-builder --mac --config electron-builder.yml --publish never
+
+      - name: Save macOS DMG as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphbook-pro-macos-${{ needs.validate.outputs.tag }}
+          if-no-files-found: error
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.blockmap
+            desktop/release/latest-mac.yml
+
+      - name: Upload macOS DMG to GitHub Release
+        working-directory: desktop/release
+        run: |
+          FILES=()
+          for f in *.dmg *.blockmap latest-mac.yml; do
+            if [ -f "$f" ]; then
+              FILES+=("$f")
+            fi
+          done
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "::error::No macOS release files found to upload."
+            exit 1
+          fi
+          gh release upload "$TAG" "${FILES[@]}" --clobber

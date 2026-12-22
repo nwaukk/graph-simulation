@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { clampZoom, zoomViewAtScreenPoint } from '../../core/coordinates';
+import { clampZoom, screenToMm, zoomViewAtScreenPoint } from '../../core/coordinates';
 import { resolveActiveGraphPage, resolveActiveRuledPage } from '../../core/notebooks';
 import type { ThemePalette } from '../../core/themes';
 import { A4_HEIGHT_MM, A4_WIDTH_MM } from '../../core/types';
@@ -30,6 +30,9 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
   const setActivePageKind = useAppStore((s) => s.setActivePageKind);
   const panPanelBy = useAppStore((s) => s.panPanelBy);
   const setPanelView = useAppStore((s) => s.setPanelView);
+  const zoomPanelAtPoint = useAppStore((s) => s.zoomPanelAtPoint);
+  const fitWritingWidth = useAppStore((s) => s.fitWritingWidth);
+  const setWritingFitMode = useAppStore((s) => s.setWritingFitMode);
 
   const [isDraggingPan, setIsDraggingPan] = useState(false);
   const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
@@ -96,10 +99,21 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
     };
 
     report();
-    const observer = new ResizeObserver(() => report(false));
+    let rafId: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        report(false);
+      });
+    });
     observer.observe(el);
     window.addEventListener('graphbook:panel-visible', handleVisible);
     return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       observer.disconnect();
       window.removeEventListener('graphbook:panel-visible', handleVisible);
     };
@@ -136,12 +150,12 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
       const clampedDelta = Math.max(-180, Math.min(180, e.deltaY));
       const factor = Math.exp(-clampedDelta * intensity);
       const nextZoom = clampZoom(currentView.zoom * factor);
-      setPanelView(panelId, zoomViewAtScreenPoint(currentView, nextZoom, anchor));
+      zoomPanelAtPoint(panelId, nextZoom, anchor);
     };
 
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [panPanelBy, panelId, setActivePageKind, setPanelView]);
+  }, [panPanelBy, panelId, setActivePageKind, zoomPanelAtPoint]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     setActivePageKind(panelId);
@@ -225,6 +239,9 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
         yPx: midY - rect.top,
       });
 
+      if (panelId === 'writing') {
+        setWritingFitMode('manual');
+      }
       setPanelView(panelId, zoomed);
       pinchRef.current = { lastDist: dist, lastMidX: midX, lastMidY: midY };
       return;
@@ -302,7 +319,11 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
   const contentW = pageWidthMm * scalePxPerMm;
   const contentH = pageHeightMm * scalePxPerMm;
   const showHScroll =
-    size.width > 40 && (isLargeCanvas || contentW > size.width + 8);
+    size.width > 40 &&
+    (isLargeCanvas ||
+      (panelId === 'writing'
+        ? contentW > size.width + 0.5
+        : contentW > size.width + 8));
   const showVScroll =
     size.height > 40 && (isLargeCanvas || contentH > size.height + 8);
 
@@ -342,6 +363,33 @@ export function PaperViewport({ panelId, palette, children }: PaperViewportProps
       onPointerLeave={() => {
         setLaserPos(null);
         setLaserTrail([]);
+      }}
+      onDoubleClick={(e) => {
+        if (panelId !== 'writing') return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest(
+            'input, textarea, select, button, [contenteditable="true"], [role="slider"]',
+          )
+        ) {
+          return;
+        }
+        const el = containerRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        const currentView = useAppStore.getState().views.writing;
+        const mm = screenToMm(
+          { xPx: e.clientX - rect.left, yPx: e.clientY - rect.top },
+          currentView,
+        );
+        const insidePage =
+          mm.xMm >= 0 &&
+          mm.xMm <= pageWidthMm &&
+          mm.yMm >= 0 &&
+          mm.yMm <= pageHeightMm;
+        if (!insidePage) {
+          fitWritingWidth({ preserveScroll: false });
+        }
       }}
       className={`relative h-full w-full overflow-hidden touch-none select-none ${panCursor}`}
       style={{ backgroundColor: palette.deskBg }}

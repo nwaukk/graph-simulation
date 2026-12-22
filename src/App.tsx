@@ -30,6 +30,11 @@ import { CalibrationDialog } from './features/paper/CalibrationDialog';
 import { GridSettingsPanel } from './features/paper/GridSettingsPanel';
 import { RuledSettingsPanel } from './features/paper/RuledSettingsPanel';
 import { ScaleAxisPaperDialog } from './features/paper/ScaleAxisPaperDialog';
+import {
+  DesktopAboutDialog,
+  DesktopTroubleshootingDialog,
+  DesktopUpdateBanner,
+} from './features/help/DesktopDialogs';
 import { ErrorLogDialog } from './features/help/ErrorLogDialog';
 import { UserGuideDialog } from './features/help/UserGuideDialog';
 import { PwaUpdateBanner } from './features/pwa/PwaStatusBar';
@@ -79,6 +84,7 @@ export default function App() {
   const setSpacePanActive = useAppStore((s) => s.setSpacePanActive);
   const zoomPanelByFactor = useAppStore((s) => s.zoomPanelByFactor);
   const fitPanelPage = useAppStore((s) => s.fitPanelPage);
+  const fitWritingWidth = useAppStore((s) => s.fitWritingWidth);
   const undo = useAppStore((s) => s.undo);
   const redo = useAppStore((s) => s.redo);
   const copySelectedObjects = useAppStore((s) => s.copySelectedObjects);
@@ -506,6 +512,37 @@ export default function App() {
           toggleReferenceToolbarBars();
           return;
         }
+        if (e.key.toLowerCase() === 'w') {
+          const st = useAppStore.getState();
+          const activePanel = resolveActivePanel(st.layout, st.activePageKind);
+          if (activePanel === 'reference') {
+            e.preventDefault();
+            setReferenceViewState({ fitMode: 'fit-width' });
+            return;
+          }
+          if (
+            activePanel === 'writing' ||
+            st.layout.layoutPreset === 'graph-writing' ||
+            st.layout.layoutPreset === 'reference-writing'
+          ) {
+            e.preventDefault();
+            fitWritingWidth({ preserveScroll: true });
+            return;
+          }
+        }
+        if (e.key.toLowerCase() === 'p') {
+          const st = useAppStore.getState();
+          const activePanel = resolveActivePanel(st.layout, st.activePageKind);
+          if (
+            activePanel === 'writing' ||
+            st.layout.layoutPreset === 'graph-writing' ||
+            st.layout.layoutPreset === 'reference-writing'
+          ) {
+            e.preventDefault();
+            fitPanelPage('writing');
+            return;
+          }
+        }
       }
 
       if ((e.key === 'PageUp' || e.key === 'PageDown') && !mod && !e.altKey) {
@@ -567,8 +604,10 @@ export default function App() {
         const activePanel = resolveActivePanel(st.layout, st.activePageKind);
         if (activePanel === 'reference') {
           setReferenceViewState({ fitMode: 'fit-page' });
+        } else if (activePanel === 'writing') {
+          fitWritingWidth({ preserveScroll: false });
         } else {
-          fitPanelPage(activePanel === 'writing' ? 'writing' : 'graph');
+          fitPanelPage('graph');
         }
       } else if (!mod && !e.altKey) {
         const lower = e.key.toLowerCase();
@@ -721,6 +760,7 @@ export default function App() {
     exitPresentationMode,
     findToolOpen,
     fitPanelPage,
+    fitWritingWidth,
     groupSelectedObjects,
     lastEditDomain,
     notebook.pages,
@@ -1002,6 +1042,14 @@ export default function App() {
         <ErrorLogDialog />
       </ErrorBoundary>
 
+      <ErrorBoundary panelName="Troubleshooting">
+        <DesktopTroubleshootingDialog />
+      </ErrorBoundary>
+
+      <ErrorBoundary panelName="About GraphBook Pro">
+        <DesktopAboutDialog />
+      </ErrorBoundary>
+
       <FindToolPalette
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
@@ -1012,6 +1060,7 @@ export default function App() {
       <ConfirmDialog />
 
       <PwaUpdateBanner />
+      <DesktopUpdateBanner />
     </div>
   );
 }

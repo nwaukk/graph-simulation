@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isDesktopBuild } from '../../core/desktop';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -6,12 +7,13 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export function usePWAInstall() {
+  const desktop = isDesktopBuild();
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstalled, setIsInstalled] = useState(desktop);
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (desktop || typeof window === 'undefined') return;
 
     const checkInstalled = () => {
       const standalone =
@@ -43,10 +45,10 @@ export function usePWAInstall() {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
-  }, []);
+  }, [desktop]);
 
   const promptInstall = useCallback(async (): Promise<'accepted' | 'dismissed' | 'ios' | 'unavailable'> => {
-    if (isInstalled) return 'unavailable';
+    if (desktop || isInstalled) return 'unavailable';
     if (deferredPrompt) {
       await deferredPrompt.prompt();
       const { outcome } = await deferredPrompt.userChoice;
@@ -55,7 +57,16 @@ export function usePWAInstall() {
     }
     if (isIOS) return 'ios';
     return 'unavailable';
-  }, [deferredPrompt, isIOS, isInstalled]);
+  }, [deferredPrompt, desktop, isIOS, isInstalled]);
+
+  if (desktop) {
+    return {
+      canNativeInstall: false,
+      showIosInstallGuide: false,
+      isInstalled: true,
+      promptInstall,
+    };
+  }
 
   return {
     canNativeInstall: !isInstalled && Boolean(deferredPrompt),

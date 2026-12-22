@@ -245,14 +245,22 @@ export function WorkspaceArea() {
     [applyFirstPanelPct, computed.separator],
   );
 
-  const handleSeparatorPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragPointerIdRef.current === e.pointerId) {
-      dragPointerIdRef.current = null;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
+  const handleSeparatorPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (dragPointerIdRef.current === e.pointerId) {
+        dragPointerIdRef.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        window.requestAnimationFrame(() => {
+          for (const id of layoutSpec.panels) {
+            emitPanelVisible(id);
+          }
+        });
       }
-    }
-  }, []);
+    },
+    [layoutSpec.panels],
+  );
 
   const handleSeparatorKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {

@@ -45,6 +45,7 @@ export interface LayoutSeparatorSpec {
 }
 
 export type ReferenceScrollMode = 'single' | 'continuous';
+export type WritingFitMode = 'fit-width' | 'fit-page' | 'manual';
 
 export interface ViewPanelPrefs {
   dockCollapsed: boolean;
@@ -148,6 +149,7 @@ export interface WorkspaceLayoutConfig {
   maximizedPanel?: WorkspacePanelKind | null;
   focusMode?: boolean;
   referenceScrollMode?: ReferenceScrollMode;
+  writingFitMode?: WritingFitMode;
   panelPrefsByView?: Partial<Record<ActiveWorkspaceView, ViewPanelPrefs>>;
   splitSizes: {
     graph: number;
@@ -633,7 +635,14 @@ export function createDefaultWorkspaceLayout(): WorkspaceLayoutConfig {
     referenceBookletFocus: 'graph',
     referenceSplitPct: 50,
     referenceToolbar: createDefaultReferenceToolbarPrefs(),
+    writingFitMode: 'fit-width',
   };
+}
+
+export function resolveWritingFitMode(layout: WorkspaceLayoutConfig): WritingFitMode {
+  return layout.writingFitMode === 'fit-page' || layout.writingFitMode === 'manual'
+    ? layout.writingFitMode
+    : 'fit-width';
 }
 
 const VALID_VIEW_MODES: ReadonlyArray<ViewMode> = [
@@ -855,6 +864,10 @@ export function sanitizeWorkspaceLayout(raw: unknown): SanitizeLayoutResult {
     maximizedPanel,
     focusMode: Boolean(rec.focusMode),
     referenceScrollMode: rec.referenceScrollMode === 'continuous' ? 'continuous' : 'single',
+    writingFitMode:
+      rec.writingFitMode === 'fit-page' || rec.writingFitMode === 'manual'
+        ? rec.writingFitMode
+        : 'fit-width',
     splitSizes,
     hiddenPanels: { graph: hideGraph, writing: hideWriting },
     mobileActiveTab,

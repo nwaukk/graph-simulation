@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, Download, RefreshCw, RotateCcw } from 'lucide-react';
+import { getDesktopApi } from '../core/desktop';
 import { recordAppError } from '../core/errorLog';
 import { downloadTextFile } from '../core/browserExport';
 import { exportAllStoredBackupJson, resetStoredLayoutToDefault } from '../core/storage';
@@ -41,12 +42,18 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   public componentDidCatch(error: Error, info: ErrorInfo): void {
     const stack = [error?.stack, info?.componentStack].filter(Boolean).join('\n');
+    const message = error?.message || 'Unexpected rendering error';
     recordAppError({
       source: this.props.panelName,
       activeView: this.props.fallbackView,
-      message: error?.message || 'Unexpected rendering error',
+      message,
       stack,
       kind: 'render',
+    });
+    getDesktopApi()?.logError({
+      source: this.props.panelName,
+      message,
+      stack,
     });
     console.error(`[GraphBook Pro] Error in ${this.props.panelName}:`, error, info);
   }

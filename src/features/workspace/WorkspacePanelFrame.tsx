@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import type { ThemePalette } from '../../core/themes';
 import { useContextMenuTrigger } from '../../core/useContextMenuTrigger';
-import { getPanelZoomPct } from '../../core/workspace';
+import { getPanelZoomPct, resolveWritingFitMode } from '../../core/workspace';
 import { useAppStore, type PanelId } from '../../state/useAppStore';
 import { PaperViewport } from './PaperViewport';
 
@@ -36,9 +36,12 @@ export function WorkspacePanelFrame({
 }: WorkspacePanelFrameProps) {
   const views = useAppStore((s) => s.views);
   const fitPanelPage = useAppStore((s) => s.fitPanelPage);
+  const fitWritingWidth = useAppStore((s) => s.fitWritingWidth);
   const fitGraphGrid = useAppStore((s) => s.fitGraphGrid);
   const setActivePanel = useAppStore((s) => s.setActivePanel);
-  const activePanel = useAppStore((s) => s.layout.activePanel);
+  const layout = useAppStore((s) => s.layout);
+  const activePanel = layout.activePanel;
+  const writingFitMode = resolveWritingFitMode(layout);
   const openContextMenu = useAppStore((s) => s.openContextMenu);
 
   const isActive = isActivePanel ?? activePanel === panelId;
@@ -109,12 +112,44 @@ export function WorkspacePanelFrame({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {panelId === 'writing' && (
+            <button
+              type="button"
+              onClick={() => fitWritingWidth({ preserveScroll: true })}
+              aria-pressed={writingFitMode === 'fit-width'}
+              title="Fit writing page to panel width (Alt+W)"
+              className="inline-flex min-h-[34px] items-center rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-90"
+              style={
+                writingFitMode === 'fit-width'
+                  ? {
+                      backgroundColor: palette.accent,
+                      color: palette.accentContrast,
+                    }
+                  : { color: palette.textPrimary }
+              }
+            >
+              Fit width
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => fitPanelPage(panelId)}
-            title={`Fit ${title.toLowerCase()} to panel (0)`}
-            className="inline-flex min-h-[34px] items-center rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-80"
-            style={{ color: palette.textPrimary }}
+            aria-pressed={panelId === 'writing' ? writingFitMode === 'fit-page' : undefined}
+            title={
+              panelId === 'writing'
+                ? 'Fit whole writing page inside panel (Alt+P)'
+                : `Fit ${title.toLowerCase()} to panel (0)`
+            }
+            className="inline-flex min-h-[34px] items-center rounded px-2 text-xs font-bold whitespace-nowrap transition-colors hover:opacity-90"
+            style={
+              panelId === 'writing' && writingFitMode === 'fit-page'
+                ? {
+                    backgroundColor: palette.accent,
+                    color: palette.accentContrast,
+                  }
+                : { color: palette.textPrimary }
+            }
           >
             Fit page
           </button>

@@ -1,0 +1,65 @@
+appId: com.graphbookpro.desktop
+productName: GraphBook Pro
+copyright: Copyright © GraphBook Pro
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - main.cjs
+  - preload.cjs
+  - error.html
+  - error.js
+  - package.json
+  - app/**/*
+
+asar: true
+
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  signAndEditExecutable: false
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: GraphBook Pro
+  deleteAppDataOnUninstall: false
+  artifactName: GraphBook-Pro-${version}-Setup.exe
+
+portable:
+  artifactName: GraphBook-Pro-${version}-Portable.exe
+
+linux:
+  icon: build/icon.png
+  category: Education
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: GraphBook-Pro-${version}-Linux-x86_64.AppImage
+
+mac:
+  icon: build/icon.png
+  category: public.app-category.education
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  artifactName: GraphBook-Pro-${version}-macOS-${arch}.dmg
+
+publish:
+  provider: github
+  releaseType: release

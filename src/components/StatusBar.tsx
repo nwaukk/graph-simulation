@@ -9,6 +9,7 @@ import { resolveThemePalette } from '../core/themes';
 import {
   getPanelZoomPct,
   resolveActivePanel,
+  resolveWritingFitMode,
 } from '../core/workspace';
 import { useAppStore } from '../state/useAppStore';
 
@@ -22,6 +23,7 @@ export function StatusBar() {
   const views = useAppStore((s) => s.views);
   const zoomPanelByFactor = useAppStore((s) => s.zoomPanelByFactor);
   const fitPanelPage = useAppStore((s) => s.fitPanelPage);
+  const fitWritingWidth = useAppStore((s) => s.fitWritingWidth);
   const fitGraphGrid = useAppStore((s) => s.fitGraphGrid);
   const setActiveGraphPage = useAppStore((s) => s.setActiveGraphPage);
   const setActiveRuledPage = useAppStore((s) => s.setActiveRuledPage);
@@ -37,6 +39,7 @@ export function StatusBar() {
   const graphPages = notebook.pages.filter((p) => p.kind === 'graph');
   const isRef = activePanelKind === 'reference';
   const isWriting = activePanelKind === 'writing';
+  const writingFitMode = resolveWritingFitMode(layout);
 
   const activeList = isWriting ? ruledPages : graphPages;
   const activePageId = isWriting ? activeRuledPageId : activeGraphPageId;
@@ -107,7 +110,7 @@ export function StatusBar() {
     if (!isWriting) {
       fitGraphGrid();
     } else {
-      fitPanelPage('writing');
+      fitWritingWidth({ preserveScroll: true });
     }
   };
 
@@ -219,24 +222,50 @@ export function StatusBar() {
         <button
           type="button"
           onClick={handleFitPage}
-          className="hidden sm:inline-flex h-7 items-center rounded border px-2 text-[11px] font-bold hover:opacity-85"
-          style={{
-            backgroundColor: palette.surfaceAltBg,
-            borderColor: palette.borderColor,
-          }}
+          aria-pressed={isWriting ? writingFitMode === 'fit-page' : undefined}
+          title={isWriting ? 'Fit whole writing page inside panel (Alt+P)' : 'Fit page (0)'}
+          className="hidden sm:inline-flex h-7 items-center rounded border px-2 text-[11px] font-bold hover:opacity-90"
+          style={
+            isWriting && writingFitMode === 'fit-page'
+              ? {
+                  backgroundColor: palette.accent,
+                  borderColor: palette.accent,
+                  color: palette.accentContrast,
+                }
+              : {
+                  backgroundColor: palette.surfaceAltBg,
+                  borderColor: palette.borderColor,
+                }
+          }
         >
           Fit page
         </button>
         <button
           type="button"
           onClick={handleFitWidthOrGrid}
-          className="hidden md:inline-flex h-7 items-center rounded border px-2 text-[11px] font-bold hover:opacity-85"
-          style={{
-            backgroundColor: palette.surfaceAltBg,
-            borderColor: palette.borderColor,
-          }}
+          aria-pressed={isWriting ? writingFitMode === 'fit-width' : undefined}
+          title={
+            isWriting
+              ? 'Fit writing page to panel width (Alt+W)'
+              : isRef
+                ? 'Fit reference width'
+                : 'Fit graph grid'
+          }
+          className="hidden md:inline-flex h-7 items-center rounded border px-2 text-[11px] font-bold hover:opacity-90"
+          style={
+            isWriting && writingFitMode === 'fit-width'
+              ? {
+                  backgroundColor: palette.accent,
+                  borderColor: palette.accent,
+                  color: palette.accentContrast,
+                }
+              : {
+                  backgroundColor: palette.surfaceAltBg,
+                  borderColor: palette.borderColor,
+                }
+          }
         >
-          {isRef ? 'Fit width' : isWriting ? 'Reset view' : 'Fit grid'}
+          {isRef ? 'Fit width' : isWriting ? 'Fit width' : 'Fit grid'}
         </button>
       </div>
 

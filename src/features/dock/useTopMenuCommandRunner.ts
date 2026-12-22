@@ -315,6 +315,12 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
         case 'cmd-help-error-log':
           setActiveModal('error-log');
           return;
+        case 'cmd-help-troubleshooting':
+          setActiveModal('desktop-troubleshooting');
+          return;
+        case 'cmd-help-about':
+          setActiveModal('desktop-about');
+          return;
       }
     },
     [
@@ -444,6 +450,10 @@ export function useTopMenuCommandRunner(options: CommandRunnerOptions = {}) {
           return activeModal === 'self-test';
         case 'cmd-help-error-log':
           return activeModal === 'error-log';
+        case 'cmd-help-troubleshooting':
+          return activeModal === 'desktop-troubleshooting';
+        case 'cmd-help-about':
+          return activeModal === 'desktop-about';
         default:
           return false;
       }

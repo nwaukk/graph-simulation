@@ -1,7 +1,8 @@
+import { getDesktopApi } from './desktop';
 import { exportPageToSvgString, type PageExportOptions } from './pageExport';
 import { A4_HEIGHT_MM, A4_WIDTH_MM, type BookletPage } from './types';
 
-export function downloadBlobFile(blob: Blob, fileName: string): void {
+function triggerAnchorDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -11,6 +12,31 @@ export function downloadBlobFile(blob: Blob, fileName: string): void {
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+export function downloadBlobFile(blob: Blob, fileName: string): void {
+  const desktopApi = getDesktopApi();
+  if (desktopApi) {
+    void blob
+      .arrayBuffer()
+      .then((buffer) =>
+        desktopApi.saveFile({
+          data: buffer,
+          suggestedName: fileName,
+          mimeType: blob.type || undefined,
+        }),
+      )
+      .then((result) => {
+        if (!result.ok && !result.cancelled) {
+          triggerAnchorDownload(blob, fileName);
+        }
+      })
+      .catch(() => {
+        triggerAnchorDownload(blob, fileName);
+      });
+    return;
+  }
+  triggerAnchorDownload(blob, fileName);
 }
 
 export function downloadTextFile(text: string, fileName: string, mimeType: string): void {

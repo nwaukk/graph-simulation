@@ -1,3 +1,4 @@
+import { isDesktopBuild } from './desktop';
 import { recordAppError } from './errorLog';
 
 const RECOVERY_FLAG_KEY = 'graphbook-cache-recovery-attempted';
@@ -21,6 +22,7 @@ export function isChunkLoadErrorMessage(message: string): boolean {
  * NEVER touches IndexedDB (all saved notebooks remain intact).
  */
 export async function clearAppCachesOnly(): Promise<void> {
+  if (isDesktopBuild()) return;
   try {
     if (typeof window !== 'undefined' && 'caches' in window) {
       const keys = await window.caches.keys();
@@ -45,7 +47,7 @@ export async function clearAppCachesOnly(): Promise<void> {
  * when a startup or dynamic-chunk failure happens. Never deletes notebooks.
  */
 export async function recoverFromStaleCacheOnce(reason: string): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
+  if (isDesktopBuild() || typeof window === 'undefined') return false;
   try {
     if (window.sessionStorage.getItem(RECOVERY_FLAG_KEY) === '1') {
       recordAppError({

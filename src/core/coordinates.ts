@@ -280,3 +280,71 @@ export function computeFitPageView(
   );
 }
 
+export const WRITING_FIT_MARGIN_PX = 16;
+export const WRITING_FIT_MIN_ZOOM = 0.25;
+export const WRITING_FIT_MAX_ZOOM = 5;
+
+/**
+ * Computes a Fit Width view for the Writing panel:
+ * - zoom = (panelInnerWidth - 2 * marginPx) / (pageWidthMm * pxPerMm), clamped to 25%–500%.
+ * - Horizontally centred when the fitted page fits within the panel; otherwise anchored at left margin so sideways scrolling works.
+ * - Starts at the top of the panel with marginPx, or preserves the same vertical page position when refitting from previousView.
+ */
+export function computeFitWidthView(
+  viewportWidthPx: number,
+  viewportHeightPx: number,
+  pageWidthMm: number,
+  pageHeightMm: number,
+  pxPerMm: number,
+  marginPx = WRITING_FIT_MARGIN_PX,
+  previousView?: ViewTransform | null,
+): ViewTransform {
+  assertFinitePositive(pageWidthMm, 'pageWidthMm');
+  assertFinitePositive(pageHeightMm, 'pageHeightMm');
+  assertFinitePositive(pxPerMm, 'pxPerMm');
+
+  const safeViewportW = Math.max(1, viewportWidthPx);
+  const safeViewportH = Math.max(1, viewportHeightPx);
+  const usableW = Math.max(1, safeViewportW - marginPx * 2);
+  const baseWidthPx = pageWidthMm * pxPerMm;
+  const zoom = clampZoom(
+    usableW / baseWidthPx,
+    WRITING_FIT_MIN_ZOOM,
+    WRITING_FIT_MAX_ZOOM,
+  );
+  const scale = pxPerMm * zoom;
+  const pageScreenW = pageWidthMm * scale;
+  const pageScreenH = pageHeightMm * scale;
+
+  const panX =
+    pageScreenW <= safeViewportW - marginPx * 2 + 0.5
+      ? (safeViewportW - pageScreenW) / 2
+      : marginPx;
+
+  let panY = marginPx;
+  if (
+    previousView &&
+    Number.isFinite(previousView.zoom) &&
+    previousView.zoom > 0 &&
+    Number.isFinite(previousView.pxPerMm) &&
+    previousView.pxPerMm > 0 &&
+    Number.isFinite(previousView.panY)
+  ) {
+    const prevTopMm = screenToMm({ xPx: 0, yPx: marginPx }, previousView).yMm;
+    if (prevTopMm > 0.01) {
+      const maxTopMm = Math.max(
+        0,
+        (pageScreenH - Math.max(0, safeViewportH - marginPx * 2)) / scale,
+      );
+      const clampedTopMm = Math.min(pageHeightMm, Math.max(0, Math.min(prevTopMm, maxTopMm)));
+      panY = marginPx - clampedTopMm * scale;
+    }
+  }
+
+  return {
+    panX,
+    panY,
+    zoom,
+    pxPerMm,
+  };
+}

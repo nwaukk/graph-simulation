@@ -1,0 +1,23 @@
+{
+  "name": "graphbook-pro-desktop",
+  "productName": "GraphBook Pro",
+  "description": "GraphBook Pro desktop application for Windows, Linux and macOS.",
+  "version": "1.0.0",
+  "private": true,
+  "author": "GraphBook Pro",
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dist": "node scripts/dist.mjs",
+    "prepare-icon": "node scripts/build-icon.mjs",
+    "copy-app": "node scripts/copy-app.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "sharp": "0.35.6"
+  }
+}

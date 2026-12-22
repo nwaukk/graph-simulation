@@ -46,12 +46,17 @@ export function MiniMap({ panelId, palette }: MiniMapProps) {
     graphPage.kind === 'graph' &&
     graphPage.config.paperPreset === 'large-canvas';
 
-  // Show mini-map when zoomed in beyond fit OR always on large scrolling canvas
-  if (
-    size.width <= 0 ||
-    size.height <= 0 ||
-    (!isLargeCanvas && view.zoom <= fitZoom * 1.05)
-  ) {
+  // For Writing, show mini-map only when the page is wider than the panel.
+  // For Graph, keep existing logic (zoomed in beyond fit OR large scrolling canvas).
+  if (size.width <= 0 || size.height <= 0) {
+    return null;
+  }
+  if (panelId === 'writing') {
+    const pageScreenW = pageWidthMm * view.pxPerMm * view.zoom;
+    if (pageScreenW <= size.width + 0.5) {
+      return null;
+    }
+  } else if (!isLargeCanvas && view.zoom <= fitZoom * 1.05) {
     return null;
   }
 

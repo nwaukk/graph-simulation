@@ -36,6 +36,7 @@ import {
   type WorkspaceLayoutPresetId,
 } from '../core/workspace';
 import { useTopMenuCommandRunner } from '../features/dock/useTopMenuCommandRunner';
+import { isDesktopBuild } from '../core/desktop';
 import { IosInstallModal } from '../features/pwa/PwaStatusBar';
 import { useAppStore } from '../state/useAppStore';
 
@@ -137,8 +138,11 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
         width: 108,
         height: 44,
       };
+      const desktopMode = isDesktopBuild();
       const cmds = getTopMenuCommands(activeTopMenu).filter(
-        (c) => c.id !== 'cmd-help-install-app' || installAvailable,
+        (c) =>
+          (c.id !== 'cmd-help-install-app' || installAvailable) &&
+          ((c.id !== 'cmd-help-troubleshooting' && c.id !== 'cmd-help-about') || desktopMode),
       );
       setMenuLayout(
         computeAnchoredMenuRect({
@@ -231,8 +235,11 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
     if (!activeTopMenu || !menuLayout || typeof document === 'undefined') return null;
 
     const menuMeta = TOP_MENU_META[activeTopMenu];
+    const desktopMode = isDesktopBuild();
     const commands = getTopMenuCommands(activeTopMenu).filter(
-      (c) => c.id !== 'cmd-help-install-app' || installAvailable,
+      (c) =>
+        (c.id !== 'cmd-help-install-app' || installAvailable) &&
+        ((c.id !== 'cmd-help-troubleshooting' && c.id !== 'cmd-help-about') || desktopMode),
     );
 
     const handleDropdownKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -384,8 +391,11 @@ export function TopBar({ isFullscreen, onToggleFullscreen }: TopBarProps) {
           <div className="flex-1 space-y-3 overflow-y-auto px-3 py-3">
             {TOP_MENU_ORDER.map((menuId) => {
               const meta = TOP_MENU_META[menuId];
+              const desktopMode = isDesktopBuild();
               const commands = getTopMenuCommands(menuId).filter(
-                (c) => c.id !== 'cmd-help-install-app' || installAvailable,
+                (c) =>
+                  (c.id !== 'cmd-help-install-app' || installAvailable) &&
+                  ((c.id !== 'cmd-help-troubleshooting' && c.id !== 'cmd-help-about') || desktopMode),
               );
               return (
                 <section

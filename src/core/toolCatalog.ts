@@ -1291,6 +1291,25 @@ export const TOP_MENU_COMMANDS: ReadonlyArray<TopMenuCommandEntry> = [
     icon: 'alert-circle',
     built: true,
   },
+  {
+    id: 'cmd-help-troubleshooting',
+    menu: 'help',
+    label: 'Troubleshooting…',
+    description: 'Open logs folder, open developer tools, or turn off hardware acceleration',
+    keywords: ['troubleshooting', 'logs', 'developer tools', 'hardware acceleration', 'gpu', 'crash'],
+    icon: 'sliders',
+    built: true,
+    dividerBefore: true,
+  },
+  {
+    id: 'cmd-help-about',
+    menu: 'help',
+    label: 'About GraphBook Pro…',
+    description: 'View app version and check for updates',
+    keywords: ['about', 'version', 'update', 'release', 'check for updates'],
+    icon: 'help-circle',
+    built: true,
+  },
 ];
 
 const REFERENCE_ALLOWED_TOOL_IDS = new Set<string>([
@@ -1559,7 +1578,7 @@ function scoreEntryText(
 
 export function searchToolAndCommandCatalog(
   query: string,
-  options?: { installAvailable?: boolean },
+  options?: { installAvailable?: boolean; desktopAvailable?: boolean },
 ): CatalogSearchResult[] {
   const q = query.trim().toLowerCase();
   const results: CatalogSearchResult[] = [];
@@ -1588,6 +1607,12 @@ export function searchToolAndCommandCatalog(
   for (const cmd of TOP_MENU_COMMANDS) {
     if (!cmd.built) continue;
     if (cmd.id === 'cmd-help-install-app' && !options?.installAvailable) continue;
+    if (
+      (cmd.id === 'cmd-help-troubleshooting' || cmd.id === 'cmd-help-about') &&
+      !options?.desktopAvailable
+    ) {
+      continue;
+    }
     const menuMeta = TOP_MENU_META[cmd.menu];
     const score = scoreEntryText(
       q,

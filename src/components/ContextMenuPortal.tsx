@@ -28,6 +28,7 @@ import {
   Minus,
   MousePointerClick,
   Move,
+  MoveHorizontal,
   Palette,
   PanelBottom,
   PanelLeft,
@@ -68,6 +69,7 @@ import {
 import { resolveThemePalette } from '../core/themes';
 import {
   getViewPanelPrefs,
+  resolveWritingFitMode,
   resolveActivePanel,
   resolveActiveWorkspaceView,
 } from '../core/workspace';
@@ -233,6 +235,8 @@ function QuickToolIcon({ id }: { id: QuickToolStripId }) {
       return <ZoomOut className={cls} aria-hidden="true" />;
     case 'fit':
       return <Maximize2 className={cls} aria-hidden="true" />;
+    case 'fit-width':
+      return <MoveHorizontal className={cls} aria-hidden="true" />;
   }
 }
 
@@ -292,6 +296,8 @@ export function ContextMenuPortal() {
   const deletePlottedPoint = useAppStore((s) => s.deletePlottedPoint);
   const updateGraphOrigin = useAppStore((s) => s.updateGraphOrigin);
   const fitPanelPage = useAppStore((s) => s.fitPanelPage);
+  const fitWritingWidth = useAppStore((s) => s.fitWritingWidth);
+  const fitGraphGrid = useAppStore((s) => s.fitGraphGrid);
   const resetPanelView = useAppStore((s) => s.resetPanelView);
   const setActiveModal = useAppStore((s) => s.setActiveModal);
 
@@ -1439,6 +1445,10 @@ export function ContextMenuPortal() {
         return activeTool === 'eraser';
       case 'text':
         return activeTool === 'text';
+      case 'fit':
+        return targetSlot === 'writing' && resolveWritingFitMode(layout) === 'fit-page';
+      case 'fit-width':
+        return targetSlot === 'writing' && resolveWritingFitMode(layout) === 'fit-width';
       default:
         return false;
     }
@@ -1479,6 +1489,16 @@ export function ContextMenuPortal() {
         setReferenceViewState({ fitMode: 'fit-page' });
       } else {
         fitPanelPage(targetSlot);
+      }
+      return;
+    }
+    if (id === 'fit-width') {
+      if (isRefContext) {
+        setReferenceViewState({ fitMode: 'fit-width' });
+      } else if (targetSlot === 'writing') {
+        fitWritingWidth({ preserveScroll: true });
+      } else {
+        fitGraphGrid();
       }
       return;
     }

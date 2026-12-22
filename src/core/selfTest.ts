@@ -61,6 +61,7 @@ import {
 import {
   computeFitBoxView,
   computeFitPageView,
+  computeFitWidthView,
   computeGridGeometry,
   DEFAULT_PX_PER_MM,
   getMmPerUnit,
@@ -73,6 +74,7 @@ import {
   sanitizeViewTransform,
   screenToGraph,
   screenToMm,
+  WRITING_FIT_MARGIN_PX,
   zoomViewAtScreenPoint,
 } from './coordinates';
 import { isChunkLoadErrorMessage } from './cacheRecovery';
@@ -163,6 +165,7 @@ import {
   resolveActiveWorkspaceView,
   resolveLayoutPreset,
   resolveToolDockDomain,
+  resolveWritingFitMode,
   sanitizePanelSize,
   sanitizeReferenceToolbarPrefs,
   sanitizeWorkspaceLayout,
@@ -3361,9 +3364,10 @@ export function runSelfTests(): SelfTestSuiteResult {
       'zoom-in',
       'zoom-out',
       'fit',
+      'fit-width',
     ];
     const quickStripOk =
-      QUICK_TOOLS_STRIP.length === 11 &&
+      QUICK_TOOLS_STRIP.length === 12 &&
       QUICK_TOOLS_STRIP.every((item, idx) => item.id === expectedQuickOrder[idx]);
 
     const refMenuItems = buildContextMenuItems(
@@ -3885,6 +3889,90 @@ export function runSelfTests(): SelfTestSuiteResult {
       passed: colorsOk && toolMemoryOk,
       expected: 'Recent colours dedupe & cap at 6; valid group tools persist; invalid tool IDs fall back',
       actual: `colorsOk=${colorsOk} (len=${afterInvalid.length}, first=${afterInvalid[0]}), toolMemoryOk=${toolMemoryOk}`,
+    });
+  }
+
+  // Writing panel: Fit width math (1000 px panel, 16 px margins, A4 @ 96 dpi => ~122%)
+  {
+    const pxPerMm96 = 96 / 25.4;
+    const fit1000 = computeFitWidthView(1000, 800, 210, 297, pxPerMm96, WRITING_FIT_MARGIN_PX);
+    const pct1000 = Math.round(fit1000.zoom * 100);
+    const expectedPanX1000 = (1000 - 210 * pxPerMm96 * fit1000.zoom) / 2;
+    const centred1000 = Math.abs(fit1000.panX - expectedPanX1000) < 0.01;
+    const topMargin1000 = Math.abs(fit1000.panY - WRITING_FIT_MARGIN_PX) < 0.01;
+
+    const fitWide = computeFitWidthView(5000, 800, 210, 297, pxPerMm96, WRITING_FIT_MARGIN_PX);
+    const maxClampOk = fitWide.zoom === 5;
+
+    const fitNarrow = computeFitWidthView(100, 800, 210, 297, pxPerMm96, WRITING_FIT_MARGIN_PX);
+    const minClampOk = fitNarrow.zoom === 0.25 && fitNarrow.panX === WRITING_FIT_MARGIN_PX;
+
+    const scrolledView = computeFitWidthView(900, 500, 210, 297, pxPerMm96, WRITING_FIT_MARGIN_PX);
+    const targetTopMm = 100;
+    const prevScrolled = {
+      ...scrolledView,
+      panY: WRITING_FIT_MARGIN_PX - targetTopMm * scrolledView.pxPerMm * scrolledView.zoom,
+    };
+    const refitted = computeFitWidthView(
+      1100,
+      500,
+      210,
+      297,
+      pxPerMm96,
+      WRITING_FIT_MARGIN_PX,
+      prevScrolled,
+    );
+    const keptTopMm = screenToMm({ xPx: 0, yPx: WRITING_FIT_MARGIN_PX }, refitted).yMm;
+    const scrollPreservedOk = Math.abs(keptTopMm - targetTopMm) < 0.5;
+
+    const refittedTall = computeFitWidthView(
+      1000,
+      2200,
+      210,
+      297,
+      pxPerMm96,
+      WRITING_FIT_MARGIN_PX,
+      prevScrolled,
+    );
+    const tallResetsTopOk = Math.abs(refittedTall.panY - WRITING_FIT_MARGIN_PX) < 0.01;
+
+    cases.push({
+      id: 'writing-fit-width-a4-1000px',
+      name: 'Writing Fit width computes ~122% for A4 in 1000 px panel, clamps 25%-500%, anchors top, and keeps scroll position',
+      passed:
+        pct1000 === 122 &&
+        centred1000 &&
+        topMargin1000 &&
+        maxClampOk &&
+        minClampOk &&
+        scrollPreservedOk &&
+        tallResetsTopOk,
+      expected: '122% zoom, panY=16, centred, clamp 0.25-5, narrow panX=16, preserved top mm on refit',
+      actual: `pct=${pct1000}%, panX=${fit1000.panX.toFixed(2)}, panY=${fit1000.panY.toFixed(2)}, wide=${fitWide.zoom}, narrow=${fitNarrow.zoom}@${fitNarrow.panX}, keptMm=${keptTopMm.toFixed(2)}, tallPanY=${refittedTall.panY.toFixed(2)}`,
+    });
+  }
+
+  // Writing panel: fit mode persistence & sanitization
+  {
+    const def = createDefaultWorkspaceLayout();
+    const sPage = sanitizeWorkspaceLayout({ ...def, writingFitMode: 'fit-page' }).layout;
+    const sManual = sanitizeWorkspaceLayout({ ...def, writingFitMode: 'manual' }).layout;
+    const sInvalid = sanitizeWorkspaceLayout({
+      ...def,
+      writingFitMode: 'stretch-wildly' as unknown as 'fit-width',
+    }).layout;
+    const ok =
+      resolveWritingFitMode(def) === 'fit-width' &&
+      resolveWritingFitMode(sPage) === 'fit-page' &&
+      resolveWritingFitMode(sManual) === 'manual' &&
+      resolveWritingFitMode(sInvalid) === 'fit-width';
+
+    cases.push({
+      id: 'writing-fit-mode-persistence',
+      name: 'Writing fit mode defaults to fit-width, persists fit-page/manual, and recovers invalid saved values',
+      passed: ok,
+      expected: 'default=fit-width, valid modes preserved, invalid recovers to fit-width',
+      actual: `default=${def.writingFitMode}, page=${sPage.writingFitMode}, manual=${sManual.writingFitMode}, invalid=${sInvalid.writingFitMode}`,
     });
   }
 
