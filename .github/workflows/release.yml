@@ -64,13 +64,24 @@ jobs:
 
       - name: Ensure release tag exists
         env:
+          EVENT_NAME: ${{ github.event_name }}
           TAG: ${{ steps.check.outputs.tag }}
           RUN_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          REMOTE_OUT="$(git ls-remote --tags origin "refs/tags/$TAG")"
+          REMOTE_OUT="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
           if [ -n "$REMOTE_OUT" ]; then
-            echo "Tag $TAG already exists in the repository — using it."
+            PEELED_SHA="$(printf '%s\n' "$REMOTE_OUT" | awk '$2 ~ /\^\{\}$/ { print $1 }' | head -n 1)"
+            if [ -n "$PEELED_SHA" ]; then
+              TAG_SHA="$PEELED_SHA"
+            else
+              TAG_SHA="$(printf '%s\n' "$REMOTE_OUT" | awk 'NR==1 { print $1 }')"
+            fi
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$TAG_SHA" != "$RUN_SHA" ]; then
+              echo "::error::Tag $TAG already exists and points to commit $TAG_SHA, not the commit you are running ($RUN_SHA). Please run the workflow again with a new version number."
+              exit 1
+            fi
+            echo "Tag $TAG already exists in the repository (commit $TAG_SHA) — using it."
           else
             echo "Tag $TAG does not exist yet — creating it from commit $RUN_SHA."
             git config user.name "github-actions[bot]"
