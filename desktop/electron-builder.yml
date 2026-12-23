@@ -25,7 +25,7 @@ win:
     - target: portable
       arch:
         - x64
-  signAndEditExecutable: false
+  signExecutable: false
 
 nsis:
   oneClick: false
@@ -62,4 +62,5 @@ mac:
 
 publish:
   provider: github
-  releaseType: release
+  owner: nwaukk
+  repo: graph-simulation
